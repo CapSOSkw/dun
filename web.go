@@ -205,19 +205,6 @@ func serve() {
 			log.Fatalf("伪装站监听失败: %v", err)
 		}
 		go func() { errs <- srv.ServeTLS(ln, "", "") }()
-		// 80 空着就做个跳转，像个正常网站
-		if st.WS == nil || st.WS.Port != 80 {
-			if ln80, err := net.Listen("tcp", ":80"); err == nil {
-				host := st.TLS.Host
-				go http.Serve(ln80, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if strings.Split(r.Host, ":")[0] != host {
-						http.NotFound(w, r)
-						return
-					}
-					http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusMovedPermanently)
-				}))
-			}
-		}
 	}
 	if st.WS != nil {
 		srv := &http.Server{Handler: siteHandler(st, true), ReadHeaderTimeout: 15 * time.Second, ErrorLog: quietLog}
