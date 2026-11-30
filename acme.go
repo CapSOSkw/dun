@@ -148,7 +148,13 @@ func obtainCert(st *State, c *CF) (chain, key []byte, err error) {
 }
 
 // 先换私钥再换证书；证书写失败就把私钥还原（原来没有就删掉），免得新私钥配旧证书或留下孤立私钥
+// 从读旧私钥到保存或还原结束都持锁，免得另一进程刚存好的私钥被这里的还原盖掉或删掉
 func saveCert(chain, key []byte) error {
+	unlock, err := lockCert()
+	if err != nil {
+		return fmt.Errorf("锁定证书目录失败: %v", err)
+	}
+	defer unlock()
 	old, err := os.ReadFile(keyFile)
 	had := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
