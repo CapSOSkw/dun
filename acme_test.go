@@ -133,6 +133,7 @@ func TestSaveCertLocksAcrossProcesses(t *testing.T) {
 			select {
 			case err := <-done:
 				t.Errorf("B 持锁时 A 没等就返回了: %v", err)
+				done <- err // 放回去，下面照样查最终的私钥和证书
 			case <-time.After(300 * time.Millisecond):
 			}
 			b, err := os.ReadFile(keyFile)
