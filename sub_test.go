@@ -90,3 +90,14 @@ func TestBuildLogin(t *testing.T) {
 		t.Fatal("同一个种子结果不稳定")
 	}
 }
+
+func TestClashMicrosoft(t *testing.T) {
+	y := subClash(oldApplyState())
+	if !strings.Contains(y, "  - name: 微软\n    type: select\n    proxies: [节点选择, ") {
+		t.Fatal("微软分组第一项不是节点选择")
+	}
+	cn, ms := strings.Index(y, "  - GEOSITE,microsoft@cn,DIRECT\n"), strings.Index(y, "  - GEOSITE,microsoft,微软\n")
+	if cn < 0 || ms < 0 || cn > ms {
+		t.Fatalf("microsoft@cn 直连规则缺失或排在微软分组之后: %d %d", cn, ms)
+	}
+}
