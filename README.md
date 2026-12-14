@@ -12,19 +12,19 @@ dun 是一个 Go 写的单文件程序。节点由官方 sing-box 跑，Argo 的
 
 准备三样东西：
 
-- 一台 VPS，root 登录。带 systemd 的 Linux 都行，比如 Debian、Ubuntu、CentOS、Alma、Rocky，amd64 和 arm64 都支持
+- 一台 VPS，root 登录。Linux 系统需要 systemd 或 OpenRC，架构为 amd64 或 arm64
 - 一个已经接入 Cloudflare 的域名
 - Cloudflare 的 Global API Key。在 CF 后台点右上角头像 →「设置」，左栏 User settings 下展开「API 凭据」→「API 密钥」，Global API Key 那一行点「查看」
 
 第一次装、想看详细步骤的，看 [安装教程](docs/安装教程.md)：域名怎么接入 Cloudflare、安装时会问什么、客户端怎么导入、连不上怎么查，都在里面。
 
-登录 VPS，执行：
+安装命令用到 Bash 的进程替换和 curl。精简系统先按[安装教程](docs/安装教程.md)补装 bash 和 curl。如果登录后用的是 ash 等其他 shell，先输入 `bash`，按回车。再执行：
 
 ```bash
 bash <(curl -fsSL https://github.com/CapSOSkw/dun/releases/latest/download/install.sh)
 ```
 
-菜单里选 `4` 三个一起装。中间会问 CF 邮箱和 Key，让你选一个域名，其他问题一路回车用默认值就行。装完屏幕上会打出订阅地址，复制进客户端就能用。想要 Argo 隧道，再选 `6`。
+菜单里选 `4` 三个一起装。看到端口方式提示时，独享公网 IP 且能自行开放端口选 `1`。只能用指定映射端口选 `2`，即使内外端口号相同。按提示填 CF 邮箱和 Key，选一个域名。装完把订阅地址复制进客户端。想要 Argo 隧道，再选 `6`。
 
 以后再管理，输入：
 
@@ -35,8 +35,9 @@ dun
 不想进菜单也可以直接敲命令：
 
 ```bash
-dun install reality      # 只装一个，reality / anytls / ws / all / hy2 / tuic / argo
-dun links                # 再看一遍订阅和链接
+dun install reality      # 可选 reality / anytls / ws / all / hy2 / tuic / argo，all 对应菜单 4
+dun links                # 查看节点链接和可用的订阅地址
+dun mihomo               # 输出 Clash 配置
 dun log                  # 看日志
 dun syncip               # 机器换了 IP 以后同步解析
 dun uninstall            # 全部卸载
@@ -44,12 +45,14 @@ dun uninstall            # 全部卸载
 
 ## 订阅
 
-装完会给两个订阅地址，装了的协议的节点都在里面：
+装了 Argo、CF WS 或 Reality（有节点域名证书）中的至少一项，才有在线订阅。订阅地址优先用 Argo 域名，其次用 CF WS 域名，最后用 Reality 的节点域名。两个地址都包含已装协议的节点：
 
 - `…/sub`：v2rayN、Shadowrocket、NekoBox 用
 - `…/clash`：Clash Verge、FlClash 这类 mihomo 客户端用，自带「自动选择」分组
 
-订阅地址优先走 Argo 隧道的域名，没装 Argo 就走 CF WS 的域名，VPS 的 IP 被墙了也能更新。订阅里除了原始的 CF WS、Argo 节点，还会带上一批优选地址：
+只装了 AnyTLS、HY2、TUIC 中的一项或多项时，没有在线订阅。用 `dun links`（菜单 7）查看单个链接，复制到客户端导入。用 `dun mihomo`（菜单 8）导出 Clash 配置。
+
+CF WS 和 Argo 的订阅除了原始节点，还会带上一批优选地址：
 
 - 内置的东京 IP（默认开）：从上海电信实测，落在 Cloudflare 东京机房，晚高峰 20-40 MB/s。Argo 用 8 个；CF WS 只用 172.64.229.x 的 2 个，因为普通橙云域名走其他几个东京段会被 CF 拒绝（403，错误 1034）
 - wetest 的三网优选 IP（默认关），每 3 小时自动刷新。实测电信的那几个多半落在新加坡，走 Argo 很慢，所以默认不用
@@ -58,7 +61,7 @@ dun uninstall            # 全部卸载
 
 哪个机房最快要看你的运营商。内置东京 IP 是按上海电信测的，别的线路可以在菜单 9 里关掉它、打开 wetest，或者加自己测出来的 IP。
 
-这些都在你自己的 VPS 上生成，不经过任何第三方订阅服务。订阅地址里带一段随机字符，泄露了就在菜单里重置。
+这些都在你自己的 VPS 上生成，不经过任何第三方订阅服务。订阅地址里的随机字符要保密。装了 CF WS 或 Argo 才能在菜单 9 里重置订阅地址。
 
 ## 分流
 
@@ -102,9 +105,9 @@ Hysteria2 默认就是最抗封锁的配置：gecko 混淆、端口跳跃，参�
 
 TUIC v5 和 Hy2 共用节点域名和证书，默认随机一个 20000-59999 的 UDP 端口，也可以自己填，填 443 也行（UDP 443 和 Reality 的 TCP 443 不冲突）。它的端口会自动避开 Hy2 的端口和整段跳跃范围，Hy2 选跳跃范围时也会避开它。客户端：Mihomo（Clash Verge Rev、FlClash）、v2rayN、Shadowrocket、Stash、sing-box 官方客户端（SFA）都能用；v2rayNG 稳定版的常规入口暂时没有 TUIC。
 
-云厂商的安全组（比如 Azure 的 NSG）要放行这两个协议的 UDP 端口，Hy2 还有跳跃范围。映射端口时两个协议的外网端口也不能填成同一个。
+云厂商的安全组（比如 Azure 的 NSG）要放行这两个协议的 UDP 端口。Hy2 显示了跳跃范围时，也要放行这段 UDP 端口。映射端口时两个协议的外网端口也不能填成同一个。
 
-在线订阅（`/sub`、`/clash`）由 Reality 偷自己、CF WS 或 Argo 隧道的域名提供。只装了 Hy2 / TUIC 时没有在线订阅，用 `dun links` 看单个链接，用 `dun mihomo` 导出 Clash 配置；装了上面任意一个，Hy2 和 TUIC 节点会一起进订阅。
+有[在线订阅](#订阅)时，装好的 Hy2 和 TUIC 节点也会进订阅。
 
 ## Argo 隧道
 
@@ -121,7 +124,7 @@ VPS 不开任何公网端口，也不暴露 IP，IP 被墙了照样能用；NAT 
 - 装完会从外面实际打开一次 Argo 域名，确认 CF → 隧道 → 本机这一路是通的
 - 协议是 VLESS + XHTTP，由 Xray 跑，sing-box 不支持 XHTTP。经过 Argo 只有 `packet-up` 模式能通，订阅里已经写好
 - 每个地址出两个节点：`…-Argo` 走 TCP（h2），`…-Argo-UDP` 走 UDP（h3）。晚高峰运营商常对单条 TCP 连接限速，这时 UDP 版往往更稳；UDP 被限速时就用 TCP 版。嫌节点太多，可以在「优选地址和订阅」里关掉 UDP 版
-- 隧道协议默认 `auto`：优先 QUIC，UDP 出不去自动退回 http2；机器有 IPv4 就固定用 IPv4 连 Cloudflare。菜单「Argo 隧道」里可以切成 http2
+- dun 管理的隧道默认用 `auto`：优先 QUIC，UDP 出不去自动退回 http2；机器有 IPv4 就固定用 IPv4 连 Cloudflare。菜单「Argo 隧道」里可以切成 http2
 - 优选地址和 CF WS 共用一个池子，你自己测出来好用的 IP 加进「自选地址」就行
 - Argo 的域名只能是一级子域名（`xxx.你的域名`），Cloudflare 免费证书只覆盖一级。证书由 Cloudflare 签发和续期，不用管
 
@@ -137,18 +140,20 @@ VPS 不开任何公网端口，也不暴露 IP，IP 被墙了照样能用；NAT 
 
 ## 菜单能做什么
 
+首屏只列常用项。输入 `?` 看完整菜单，原编号 1–21 仍可直接输入。输入 `0` 或 `q` 退出。
+
 | 序号 | 功能 |
 |---|---|
 | 1-4 | 单独装某个协议，或者三个一起装 |
 | 5 | 装 HY2 / TUIC5：回车两个一起装，也可以只装一个 |
-| 6 | Argo 隧道：没装就装（可以新建隧道，也可以复用这台机器上已有的）；装了可以看状态、切换隧道协议、重启、卸载 |
+| 6 | Argo 隧道：安装、看状态、卸载。由 dun 管理的隧道还可以切换协议、重启 |
 | 7 / 8 | 看订阅、链接和二维码，看 mihomo 配置 |
-| 9 | 优选地址：刷新、看列表、加自选、开关来源、开关 Argo 的 UDP 版、重置订阅地址 |
+| 9 | 优选地址和订阅（需 CF WS 或 Argo）：刷新、看列表、加自选、开关来源、开关 Argo 的 UDP 版、重置订阅地址 |
 | 10 | 伪装站：登录页、反代网站、换登录页样式 |
 | 11 / 12 | 改端口，重置密码和 UUID |
-| 13 | 卸载单个协议，顺带删掉它的解析、CF 规则和隧道 |
-| 14 | 重启、停止、看日志 |
-| 15 / 20 | 更新内核（sing-box，装了 Argo 还有 Xray、cloudflared）：列出当前版本、推荐版本和上游最新正式版，自己选装哪个，新版本跑不起来自动换回旧的；更新 dun |
+| 13 | 卸载单个协议，保留其他协议还在用的节点域名和证书 |
+| 14 | 管理服务：启动、重启、停止、看日志 |
+| 15 / 20 | 更新内核（sing-box，装了 Argo 还有 Xray，隧道由 dun 管理时还有 cloudflared）：列出当前版本、推荐版本和上游最新正式版，自己选装哪个，新版本跑不起来自动换回旧的；更新 dun |
 | 16 | 开 BBR |
 | 17 | IP 变了，同步解析 |
 | 18 | 更换节点域名，证书一起换 |
@@ -186,7 +191,7 @@ Argo 隧道也是保底，而且在很多线路上比 CF WS 快：CF WS 要 Clou
 
 **443 被占了怎么办？**
 
-Reality 和 AnyTLS 默认用 443，被占了会提示换个端口，填别的也能用。机器上原来的网站不受影响，dun 的伪装站只监听本机 127.0.0.1，也不会顺手去占 80 端口。
+Reality 和 AnyTLS 优先用 443。443 已被占用或分给了其他协议时，默认换成随机空闲端口，也可以自己填。机器上原来的网站不受影响，dun 的伪装站只监听本机 127.0.0.1，也不会顺手去占 80 端口。
 
 **装完连不上？**
 
@@ -211,11 +216,11 @@ sing-box 官方客户端、Clash Verge Rev、FlClash 这类 mihomo 内核的客�
 
 **NAT 小鸡能用吗？**
 
-能。网卡上看不到出口 IPv4 时，安装协议会问一次端口怎么分配。甲骨文、Azure 这类绑定了独享公网 IP 的实例，选 1，节点沿用监听端口，Hy2 可以跳端口。云安全组要放行监听端口、TUIC 的 UDP 端口和显示的 UDP 跳跃范围。
+能。看到「请选择服务商给这台机器分配端口的方式」时，如果独享公网 IP 且能自行开放端口，选 1，节点沿用监听端口。云安全组要放行监听端口、TUIC 的 UDP 端口和显示的 UDP 跳跃范围。
 
 如果服务商只给几个映射端口，选 2，再填分配给你的外网端口。即使内外端口号相同也选 2，Hy2 会走单端口。TUIC 本来就是单端口，同样填服务商分配的 UDP 外网端口。Argo 隧道不用开端口，NAT 机器装它最省事。
 
-旧版已经把 Hy2 装成单端口的，升级后进菜单 11，选 Hysteria2，保留监听端口，端口方式选 1。放行显示的 UDP 范围后刷新订阅即可。已经装好的 Reality、AnyTLS、CF WS 端口不受影响，升级后照旧。
+旧版已经把 Hy2 装成单端口的，如果独享公网 IP 且能自行开放端口，升级后进菜单 11，选 Hysteria2，保留监听端口。出现端口方式提示时选 1。如果显示了 UDP 跳跃范围，放行后刷新订阅。没有在线订阅时，重新导入链接或配置。已经装好的 Reality、AnyTLS、CF WS 端口不受影响，升级后照旧。
 
 **证书会过期吗？**
 
@@ -223,7 +228,7 @@ sing-box 官方客户端、Clash Verge Rev、FlClash 这类 mihomo 内核的客�
 
 **机器换 IP 了怎么办？**
 
-输入 `dun syncip`，解析改成新 IP。订阅会自动跟着变，客户端更新一下订阅就行。Argo 隧道不受 IP 影响。
+输入 `dun syncip`，解析改成新 IP。用在线订阅的，在客户端更新一下订阅。Argo 隧道不受 IP 影响。
 
 **怎么卸载干净？**
 
