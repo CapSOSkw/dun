@@ -180,11 +180,20 @@ func servicesWritten() bool {
 	return svcExists(svcWeb) && svcExists(svcArgo)
 }
 
+// 仅服务动作保留管理器的失败原因，不改变其他 run 调用。
+var runService = func(name string, args ...string) error {
+	out, err := runOut(name, args...)
+	if err != nil && out != "" {
+		return fmt.Errorf("%w：%s", err, out)
+	}
+	return err
+}
+
 func svcDo(action, name string) error {
 	if initSys == "systemd" {
-		return run("systemctl", action, name)
+		return runService("systemctl", action, name)
 	}
-	return run("rc-service", name, action)
+	return runService("rc-service", name, action)
 }
 
 // OpenRC 的开机项是 /etc/runlevels/default 下的链接。已经加过、本来就没加时 rc-update 也会报错，以链接为准
@@ -254,22 +263,24 @@ func svcLog(n int, follow bool) error {
 		args = append(args, "-f")
 	}
 	files := 0
+	var errs []error
 	for _, s := range all {
 		f := logDir + "/" + s + ".log"
 		if _, err := os.Stat(f); err == nil {
 			args = append(args, f)
 			files++
 		} else if !os.IsNotExist(err) {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	if files == 0 {
-		return errors.New("还没有日志")
+		if len(errs) == 0 {
+			return errors.New("还没有日志")
+		}
+	} else if err := runTTY("tail", args...); err != nil {
+		errs = append(errs, fmt.Errorf("tail 读取日志失败：%w", err))
 	}
-	if err := runTTY("tail", args...); err != nil {
-		return fmt.Errorf("tail 读取日志失败：%w", err)
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // OpenRC 下服务的输出直接写 /var/log，没人轮转。超过 20MB 就只留最后 2MB，免得把小鸡的硬盘写满；

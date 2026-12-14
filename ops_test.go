@@ -51,6 +51,143 @@ func syncedState(t *testing.T) *State {
 	return st
 }
 
+func staleWS(t *testing.T, seed uint64) *State {
+	t.Helper()
+	st := &State{WS: &WS{Host: "ws.example.com", Port: 443, Inner: 20001}, Disguise: Disguise{Seed: seed}}
+	st.save()
+	if err := os.WriteFile(sbConf, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestServiceSyncBeforeAction(t *testing.T) {
+	for _, action := range []string{"start", "restart", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			r := fakeCLI(t)
+			st := staleWS(t, 1)
+			code, out := runCLI(action, "")
+			n := len(r.cmds)
+			if code != 0 || configStale(st) || r.writes[sbConf] != 1 || n < 4 ||
+				!slices.Equal(r.cmds[n-2:], serviceCommands(initSys, action)) {
+				t.Fatalf("exit=%d stale=%v 命令 %v：%s", code, configStale(st), r.cmds, out)
+			}
+		})
+	}
+}
+
+func TestSeedRestartWarning(t *testing.T) {
+	r := fakeCLI(t)
+	staleWS(t, 0)
+	r.fail = func(cmd string, n int) error {
+		if cmd == "systemctl restart dun" && n == 1 {
+			return os.ErrPermission
+		}
+		return nil
+	}
+	code, out := runCLI("", "q\n")
+	st := loadState()
+	if code != 0 || st.Disguise.Seed == 0 || configStale(st) || !strings.Contains(out, "请选择") ||
+		!strings.Contains(out, os.ErrPermission.Error()) || r.has("systemctl restart dun") != 2 {
+		t.Fatalf("exit=%d stale=%v 命令 %v：%s", code, configStale(st), r.cmds, out)
+	}
+}
+
+func TestStartMigratesSeedWithoutRestart(t *testing.T) {
+	r := fakeCLI(t)
+	st := syncedState(t)
+	st.Disguise.Seed = 0
+	st.save()
+	code, out := runCLI("start", "")
+	if code != 0 || loadState().Disguise.Seed == 0 || !slices.Equal(r.cmds, serviceCommands(initSys, "start")) {
+		t.Fatalf("exit=%d 命令 %v：%s", code, r.cmds, out)
+	}
+}
+
+func TestApplyMigratesPaddingAndSeed(t *testing.T) {
+	r := fakeCLI(t)
+	(&State{AnyTLS: &AnyTLS{Port: 8443}, TLS: &TLSHost{Host: "n.example.com"}}).save()
+	code, out := runCLI("apply", "")
+	st := loadState()
+	if code != 0 || st.Disguise.Seed == 0 || len(st.AnyTLS.Padding) == 0 || configStale(st) ||
+		r.has("systemctl restart dun") != 1 {
+		t.Fatalf("exit=%d 命令 %v：%s", code, r.cmds, out)
+	}
+}
+
+func TestServiceDiagnostic(t *testing.T) {
+	isolatePaths(t)
+	syncedState(t)
+	oldSetup, oldSys := prepareState, initSys
+	t.Cleanup(func() { prepareState, initSys = oldSetup, oldSys })
+	prepareState = loadState
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for sys, name := range map[string]string{"systemd": "systemctl", "openrc": "rc-service"} {
+		initSys = sys
+		script := "#!/bin/sh\ncase \"$*\" in *dun-sb*|*restart*) echo '  synthetic reason  ' >&2; exit 7;; esac\n"
+		if err := os.WriteFile(dir+"/"+name, []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+		for _, cmd := range []string{"start", "apply"} {
+			code, out := runCLI(cmd, "")
+			if code != 1 || !strings.Contains(out, "synthetic reason") || !strings.Contains(out, "exit status 7") ||
+				(cmd == "start" && !strings.Contains(out, "dun start 执行成功")) {
+				t.Errorf("%s %s exit=%d：%s", sys, cmd, code, out)
+			}
+		}
+	}
+}
+
+func TestApplyRestartOnce(t *testing.T) {
+	for _, stale := range []bool{true, false} {
+		t.Run(fmt.Sprintf("stale=%v", stale), func(t *testing.T) {
+			r := fakeCLI(t)
+			if stale {
+				staleWS(t, 1)
+			} else {
+				syncedState(t)
+			}
+			r.fail = func(cmd string, n int) error {
+				if cmd == "systemctl restart dun" && (!stale || n == 2) {
+					return os.ErrPermission
+				}
+				return nil
+			}
+			code, out := runCLI("apply", "")
+			if r.has("systemctl restart dun") != 1 || (code == 0) != stale ||
+				strings.Contains(out, "服务已运行") != stale || strings.Contains(out, "配置已按 dun") != stale ||
+				(!stale && !strings.Contains(out, os.ErrPermission.Error())) {
+				t.Fatalf("exit=%d 命令 %v：%s", code, r.cmds, out)
+			}
+		})
+	}
+}
+
+func TestOpenRCPartialLog(t *testing.T) {
+	fakeCLI(t)
+	initSys = "openrc"
+	bad, good := logDir+"/dun-sb.log", logDir+"/dun.log"
+	if err := os.Symlink(bad, bad); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(good, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	runTTY = func(name string, args ...string) error {
+		calls++
+		if name != "tail" || !slices.Equal(args, []string{"-n", "100", good}) {
+			t.Fatalf("%s %v", name, args)
+		}
+		return nil
+	}
+	code, out := runCLI("log", "")
+	if code != 1 || calls != 1 || !strings.Contains(out, bad) || strings.Contains(out, "还没有日志") {
+		t.Fatalf("exit=%d tail=%d：%s", code, calls, out)
+	}
+}
+
 func TestLogBypassesSetup(t *testing.T) {
 	for sys, tool := range map[string]string{"systemd": "journalctl", "openrc": "tail"} {
 		for _, state := range []string{"缺失", "损坏", "正常", "过期"} {

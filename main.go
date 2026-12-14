@@ -152,32 +152,36 @@ var prepareState = func() *State {
 	return st
 }
 
-func firstSetup() *State {
+func firstSetup(cmd string) *State {
 	st := prepareState()
+	newSeed := st.Disguise.Seed == 0
+	if newSeed {
+		st.Disguise.Seed = mrand.Uint64() | 1
+	}
 	// 老版本装的 AnyTLS 用的是官方默认填充，补一份随机的
 	if st.AnyTLS != nil && len(st.AnyTLS.Padding) == 0 {
 		st.AnyTLS.Padding = randPadding()
-		applyAll(st)
+		applyAll(st) // 一起保存新种子
 		ok("AnyTLS 已换成随机填充方案，密码不变")
+		return st
 	}
-	if st.Disguise.Seed == 0 {
-		st.Disguise.Seed = mrand.Uint64() | 1
+	if newSeed {
 		st.save()
-		if st.installed() {
-			restartWeb()
+		if st.installed() && cmd != "apply" && cmd != "start" {
+			if err := svcDo("restart", svcWeb); err != nil {
+				warn("重启 dun 服务失败：%v", err)
+			}
 		}
 	}
 	if configStale(st) {
 		applyAll(st)
 		ok("配置已按 dun %s 更新", version)
+	} else if cmd == "apply" && st.installed() { // 配置没变，才需要单独重启以加载新版本
+		if err := svcDo("restart", svcWeb); err != nil {
+			die("重启 dun 服务失败：%v", err)
+		}
 	}
 	return st
-}
-
-func restartWeb() {
-	if err := svcDo("restart", svcWeb); err != nil {
-		die("重启 dun 服务失败：%v", err)
-	}
 }
 
 // 升级 dun 以后配置格式可能变了，和按新版本生成的对不上就要重新应用
@@ -228,25 +232,21 @@ func main() {
 }
 
 func dispatch(args []string) {
-	switch args[0] {
-	case "log": // 排错时不能先读状态、装内核或同步配置
+	if args[0] == "log" { // 排错时不能先读状态、装内核或同步配置
 		if err := svcLog(100, false); err != nil {
 			die("%v", err)
 		}
 		return
-	case "restart", "stop", "start":
-		if err := manageServices(args[0]); err != nil {
-			die("%v", err)
-		}
-		return
 	}
-	st := firstSetup()
+	st := firstSetup(args[0])
 	switch args[0] {
 	case "":
 		menu(st)
-	case "apply": // 升级后由 dun upgrade 调用，配置同步在 firstSetup 里已经做了
-		if st.installed() {
-			restartWeb()
+	case "apply": // 升级后的配置同步和重启已在 firstSetup 里完成
+		return
+	case "restart", "stop", "start":
+		if err := manageServices(args[0]); err != nil {
+			die("%v", err)
 		}
 	case "install":
 		switch args[1] {
