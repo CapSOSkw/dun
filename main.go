@@ -130,7 +130,8 @@ func installSelf() {
 	os.Rename(selfPath+".new", selfPath)
 }
 
-func firstSetup() *State {
+// 安装、联网等准备工作，测试里换成临时目录里的状态。
+var prepareState = func() *State {
 	os.MkdirAll(baseDir, 0700)
 	os.Chmod(baseDir, 0700)
 	ensureCA()
@@ -148,22 +149,40 @@ func firstSetup() *State {
 	if st.IP4 == "" && st.IP6 == "" {
 		detectIP(st)
 	}
+	return st
+}
+
+func firstSetup(cmd string) *State {
+	if (cmd == "start" || cmd == "restart" || cmd == "stop") && !loadState().installed() {
+		die("没有可操作的服务")
+	}
+	st := prepareState()
+	newSeed := st.Disguise.Seed == 0
+	if newSeed {
+		st.Disguise.Seed = mrand.Uint64() | 1
+	}
 	// 老版本装的 AnyTLS 用的是官方默认填充，补一份随机的
 	if st.AnyTLS != nil && len(st.AnyTLS.Padding) == 0 {
 		st.AnyTLS.Padding = randPadding()
-		applyAll(st)
+		applyAll(st) // 一起保存新种子
 		ok("AnyTLS 已换成随机填充方案，密码不变")
+		return st
 	}
-	if st.Disguise.Seed == 0 {
-		st.Disguise.Seed = mrand.Uint64() | 1
+	if newSeed {
 		st.save()
-		if st.installed() {
-			svcDo("restart", svcWeb)
+		if st.installed() && cmd != "apply" && cmd != "start" {
+			if err := svcDo("restart", svcWeb); err != nil {
+				warn("重启 dun 服务失败：%v", err)
+			}
 		}
 	}
 	if configStale(st) {
 		applyAll(st)
 		ok("配置已按 dun %s 更新", version)
+	} else if cmd == "apply" && st.installed() { // 配置没变，才需要单独重启以加载新版本
+		if err := svcDo("restart", svcWeb); err != nil {
+			die("重启 dun 服务失败：%v", err)
+		}
 	}
 	return st
 }
@@ -212,13 +231,25 @@ func main() {
 	if initSys == "" {
 		die("没找到 systemd 或 OpenRC，这个系统用不了")
 	}
-	st := firstSetup()
+	dispatch(args)
+}
+
+func dispatch(args []string) {
+	if args[0] == "log" { // 排错时不能先读状态、装内核或同步配置
+		if err := svcLog(100, false); err != nil {
+			die("%v", err)
+		}
+		return
+	}
+	st := firstSetup(args[0])
 	switch args[0] {
 	case "":
 		menu(st)
-	case "apply": // 升级后由 dun upgrade 调用，配置同步在 firstSetup 里已经做了
-		if st.installed() {
-			svcDo("restart", svcWeb)
+	case "apply": // 升级后的配置同步和重启已在 firstSetup 里完成
+		return
+	case "restart", "stop", "start":
+		if err := manageServices(args[0]); err != nil {
+			die("%v", err)
 		}
 	case "install":
 		switch args[1] {
@@ -271,16 +302,12 @@ func main() {
 		} else {
 			ok("拉到 %d 个优选 IP", n)
 		}
-	case "restart", "stop", "start":
-		for _, s := range activeSvcs() {
-			svcDo(args[0], s)
-		}
-	case "log":
-		svcLog(100, false)
 	case "update":
 		updateCore(st)
 	case "upgrade":
-		updateSelf()
+		if _, err := updateSelf(); err != nil {
+			die("%v", err)
+		}
 	case "renew":
 		if st.TLS == nil || st.Zone == nil {
 			die("没有用到证书的协议")

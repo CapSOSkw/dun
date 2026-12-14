@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	mrand "math/rand/v2"
 	"net"
@@ -255,23 +256,35 @@ func removeOne(st *State) {
 		"hy2": removeHy2, "tuic": removeTUIC, "argo": removeArgo}[k](st)
 }
 
+func manageServices(action string) error {
+	services := activeSvcs()
+	if len(services) == 0 {
+		return errors.New("没有可操作的服务")
+	}
+	var errs []error
+	for _, s := range services {
+		if err := svcDo(action, s); err != nil {
+			errs = append(errs, fmt.Errorf("%s %s 失败：%w", s, action, err))
+		} else {
+			ok("%s %s 执行成功", s, action)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func serviceMenu() {
 	i := choose([]string{"重启", "停止", "启动", "看最近日志", "实时日志（Ctrl+C 退出）"}, 1)
 	switch i {
-	case 0, 2:
-		for _, s := range activeSvcs() {
-			svcDo("restart", s)
+	case 0, 1, 2:
+		if err := manageServices([]string{"restart", "stop", "start"}[i]); err != nil {
+			warn("%v", err)
+		} else if i == 1 {
+			info("开机还会自动启动；要彻底停用就卸载")
 		}
-		ok("已重启")
-	case 1:
-		for _, s := range activeSvcs() {
-			svcDo("stop", s)
-		}
-		ok("已停止，开机还会自动启动；要彻底停用就卸载")
 	case 3:
-		svcLog(80, false)
+		showLog(80, false)
 	case 4:
-		svcLog(30, true)
+		showLog(30, true)
 	}
 }
 
@@ -527,28 +540,39 @@ func updateSingBox(st *State) {
 	ok("sing-box 已更新到 %s", ver)
 }
 
-func updateSelf() {
+var renameSelf = os.Rename
+
+// 一旦替换成功，菜单必须退出，不能再用旧进程操作新版本的配置。
+func updateSelf() (replaced bool, err error) {
 	latest := ghLatest(repo)
 	if latest == "" {
-		warn("拿不到 dun 的最新版本")
-		return
+		return false, errors.New("拿不到 dun 的最新版本")
 	}
 	if latest == version && !confirm("已经是最新 "+version+"，还要重装？", false) {
-		return
+		return false, nil
 	}
-	if err := downloadVerified(repo, "v"+latest, "dun-linux-"+runtime.GOARCH, selfPath+".new", 0755); err != nil {
-		warn("下载失败：%v", err)
-		return
+	tmp := selfPath + ".new"
+	if err := dlVerified(repo, "v"+latest, "dun-linux-"+runtime.GOARCH, tmp, 0755); err != nil {
+		return false, fmt.Errorf("下载或校验失败：%w", err)
 	}
-	if out, err := runOut(selfPath+".new", "version"); err != nil || !strings.Contains(out, latest) {
-		os.Remove(selfPath + ".new")
-		warn("新版本跑不起来，没换")
-		return
+	out, err := runOut(tmp, "version")
+	if err != nil {
+		os.Remove(tmp)
+		return false, fmt.Errorf("新版本跑不起来，没换：%w %s", err, out)
 	}
-	os.Rename(selfPath+".new", selfPath)
-	runTTY(selfPath, "apply")
+	if out != "dun "+latest {
+		os.Remove(tmp)
+		return false, fmt.Errorf("新版本号不符，没换：期望 dun %s，得到 %q", latest, out)
+	}
+	if err := renameSelf(tmp, selfPath); err != nil {
+		os.Remove(tmp)
+		return false, fmt.Errorf("替换 dun 失败：%w", err)
+	}
+	if err := runTTY(selfPath, "apply"); err != nil {
+		return true, fmt.Errorf("dun 已替换为 %s，但 dun apply 失败：%w。请排错后重试 dun apply，再输入 dun 打开", latest, err)
+	}
 	ok("dun 已更新到 %s，重新输入 dun 打开", latest)
-	os.Exit(0)
+	return true, nil
 }
 
 func uninstallAll(st *State) {
@@ -649,19 +673,27 @@ func statusLine(st *State) {
 	}
 }
 
-func menu(st *State) {
-	for {
-		fmt.Print("\033[H\033[2J")
-		fmt.Printf("════════════════ dun %s ════════════════\n", version)
-		statusLine(st)
-		fmt.Print(`────────────────────────────────────────────
-  1. 安装 Reality 偷自己
+func menuHome(st *State) {
+	fmt.Print("\033[H\033[2J")
+	fmt.Printf("════════════════ dun %s ════════════════\n", version)
+	statusLine(st)
+	fmt.Println("────────────────────────────────────────────")
+	if st.installed() {
+		fmt.Println(`  7. 查看订阅和节点链接
+  8. 查看 mihomo / Clash 配置
+ 14. 服务：启动 / 重启 / 停止 / 日志`)
+	} else {
+		fmt.Println("  4. 三个一起装（Reality 偷自己 / AnyTLS / CF WS）")
+	}
+	fmt.Println("  输入 ? 看完整菜单，或直接输入编号    0 或 q 退出")
+}
+
+const fullMenu = `  1. 安装 Reality 偷自己
   2. 安装 AnyTLS
   3. 安装 CF WS（套 Cloudflare）
   4. 三个一起装
   5. 安装 HY2 | TUIC5（UDP，线路差的机器用）
   6. Argo 隧道（VLESS + XHTTP，VPS 不开端口）
-────────────────────────────────────────────
   7. 查看订阅和节点链接
   8. 查看 mihomo / Clash 配置
   9. 优选地址和订阅
@@ -669,7 +701,7 @@ func menu(st *State) {
  11. 修改端口
  12. 重置密码 / UUID
  13. 卸载单个协议
- 14. 服务：重启 / 停止 / 日志
+ 14. 服务：启动 / 重启 / 停止 / 日志
  15. 更新内核（sing-box / Xray / cloudflared）
  16. 开启 BBR
  17. IP 变了：同步解析
@@ -677,9 +709,16 @@ func menu(st *State) {
  19. 更换 CF 账号
  20. 更新 dun
  21. 全部卸载
-  0. 退出
-`)
+  0. 退出（或 q）
+`
+
+func menu(st *State) {
+	menuHome(st)
+	for {
 		switch ask("请选择", "") {
+		case "?":
+			fmt.Print(fullMenu)
+			continue
 		case "1":
 			installReality(st)
 			showLinks(st)
@@ -727,15 +766,26 @@ func menu(st *State) {
 		case "19":
 			changeCF(st)
 		case "20":
-			updateSelf()
+			replaced, err := updateSelf()
+			if err != nil {
+				if replaced {
+					die("%v", err)
+				}
+				warn("%v", err)
+			}
+			if replaced {
+				return
+			}
 		case "21":
 			uninstallAll(st)
 		case "0", "q":
 			return
 		default:
+			warn("输入有误，请输入 1–21、?、0 或 q")
 			continue
 		}
 		pause()
+		menuHome(st)
 	}
 }
 

@@ -262,7 +262,7 @@ var (
 	udpReady   = udpListening
 	applyPrune = fwPrune
 	applyHop   = hopRules
-	applyLog   = func() { svcLog(30, false) }
+	applyLog   = func() { showLog(30, false) }
 	applyWrite = writeFileAtomic
 	readyWait  = 300 * time.Millisecond
 )

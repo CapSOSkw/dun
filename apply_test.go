@@ -78,11 +78,11 @@ func fakeApply(t *testing.T) *applyRec {
 	r := &applyRec{writes: map[string]int{}, tcp: func(int) bool { return true }, udp: func(int) bool { return true },
 		check: func(string) error { return nil }}
 	oe, oi := dieExit, initSys
-	orun, oout, oex := run, runOut, svcExists
+	orun, oout, oex, osvc := run, runOut, svcExists, runService
 	opr, oudp, oprune, ohop, olog, owr, ow := portReady, udpReady, applyPrune, applyHop, applyLog, applyWrite, readyWait
 	t.Cleanup(func() {
 		dieExit, initSys = oe, oi
-		run, runOut, svcExists = orun, oout, oex
+		run, runOut, svcExists, runService = orun, oout, oex, osvc
 		portReady, udpReady, applyPrune, applyHop, applyLog, applyWrite, readyWait = opr, oudp, oprune, ohop, olog, owr, ow
 	})
 	isolatePaths(t)
@@ -100,6 +100,7 @@ func fakeApply(t *testing.T) *applyRec {
 		}
 		return nil
 	}
+	runService = run
 	runOut = func(name string, args ...string) (string, error) {
 		if err := r.check(name); err != nil {
 			return "bad config", err
