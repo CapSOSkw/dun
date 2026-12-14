@@ -61,6 +61,25 @@ func staleWS(t *testing.T, seed uint64) *State {
 	return st
 }
 
+// 保留真实 prepareState，空机离线时也应在建目录和下载之前退出。
+func TestServiceEmptyOffline(t *testing.T) {
+	for _, action := range []string{"start", "restart", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			r := fakeApply(t)
+			setPaths(baseDir + "/empty")
+			downloads := fakeInstall(t)
+			oldSelf, oldPkg := selfPath, pkgMgr
+			t.Cleanup(func() { selfPath, pkgMgr = oldSelf, oldPkg })
+			selfPath, pkgMgr = baseDir+"/bin/dun", ""
+			code, out := runCLI(action, "")
+			if code != 1 || len(*downloads) != 0 || exists(baseDir) || len(r.cmds) != 0 ||
+				!strings.Contains(out, "没有可操作的服务") {
+				t.Fatalf("exit=%d downloads=%d 目录存在=%v 命令 %v：%s", code, len(*downloads), exists(baseDir), r.cmds, out)
+			}
+		})
+	}
+}
+
 func TestServiceSyncBeforeAction(t *testing.T) {
 	for _, action := range []string{"start", "restart", "stop"} {
 		t.Run(action, func(t *testing.T) {

@@ -153,6 +153,9 @@ var prepareState = func() *State {
 }
 
 func firstSetup(cmd string) *State {
+	if (cmd == "start" || cmd == "restart" || cmd == "stop") && !loadState().installed() {
+		die("没有可操作的服务")
+	}
 	st := prepareState()
 	newSeed := st.Disguise.Seed == 0
 	if newSeed {
