@@ -55,7 +55,7 @@ var runOut = func(name string, args ...string) (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
-func runTTY(name string, args ...string) error {
+var runTTY = func(name string, args ...string) error {
 	c := exec.Command(name, args...)
 	c.Stdout, c.Stderr = os.Stdout, os.Stderr
 	if ttyFile != nil {
@@ -226,7 +226,15 @@ func svcActive(name string) bool {
 	return run("rc-service", name, "status") == nil
 }
 
-func svcLog(n int, follow bool) {
+var logDir = "/var/log"
+
+func showLog(n int, follow bool) {
+	if err := svcLog(n, follow); err != nil {
+		warn("%v", err)
+	}
+}
+
+func svcLog(n int, follow bool) error {
 	all := []string{svcBox, svcWeb, svcXray, svcArgo}
 	if initSys == "systemd" {
 		args := []string{"--no-pager", "-o", "short", "-n", strconv.Itoa(n)}
@@ -236,8 +244,10 @@ func svcLog(n int, follow bool) {
 		if follow {
 			args = append(args, "-f")
 		}
-		runTTY("journalctl", args...)
-		return
+		if err := runTTY("journalctl", args...); err != nil {
+			return fmt.Errorf("journalctl 读取日志失败：%w", err)
+		}
+		return nil
 	}
 	args := []string{"-n", strconv.Itoa(n)}
 	if follow {
@@ -245,16 +255,21 @@ func svcLog(n int, follow bool) {
 	}
 	files := 0
 	for _, s := range all {
-		if f := "/var/log/" + s + ".log"; exists(f) {
+		f := logDir + "/" + s + ".log"
+		if _, err := os.Stat(f); err == nil {
 			args = append(args, f)
 			files++
+		} else if !os.IsNotExist(err) {
+			return err
 		}
 	}
 	if files == 0 {
-		warn("还没有日志")
-		return
+		return errors.New("还没有日志")
 	}
-	runTTY("tail", args...)
+	if err := runTTY("tail", args...); err != nil {
+		return fmt.Errorf("tail 读取日志失败：%w", err)
+	}
+	return nil
 }
 
 // OpenRC 下服务的输出直接写 /var/log，没人轮转。超过 20MB 就只留最后 2MB，免得把小鸡的硬盘写满；

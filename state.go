@@ -8,7 +8,6 @@ import (
 )
 
 const (
-	selfPath   = "/usr/local/bin/dun"
 	svcBox     = "dun-sb"
 	svcWeb     = "dun"
 	rulePrefix = "dun ws "
@@ -19,6 +18,7 @@ const (
 
 // 部署目录下的路径；测试里整体指到临时目录，不碰真机上的文件
 var (
+	selfPath    = "/usr/local/bin/dun"
 	baseDir     = "/etc/dun"
 	cfPath      = baseDir + "/cf.json"
 	certDir     = baseDir + "/cert"

@@ -789,7 +789,7 @@ func argoWait(st *State, c *CF) {
 		info("隧道服务在运行，连上 CF 可能还要一会儿，dun log 能看到进度")
 		return
 	}
-	svcLog(30, false)
+	showLog(30, false)
 	warn("隧道服务没起来，看上面的日志")
 }
 

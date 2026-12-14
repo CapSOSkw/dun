@@ -130,7 +130,8 @@ func installSelf() {
 	os.Rename(selfPath+".new", selfPath)
 }
 
-func firstSetup() *State {
+// 安装、联网等准备工作，测试里换成临时目录里的状态。
+var prepareState = func() *State {
 	os.MkdirAll(baseDir, 0700)
 	os.Chmod(baseDir, 0700)
 	ensureCA()
@@ -148,6 +149,11 @@ func firstSetup() *State {
 	if st.IP4 == "" && st.IP6 == "" {
 		detectIP(st)
 	}
+	return st
+}
+
+func firstSetup() *State {
+	st := prepareState()
 	// 老版本装的 AnyTLS 用的是官方默认填充，补一份随机的
 	if st.AnyTLS != nil && len(st.AnyTLS.Padding) == 0 {
 		st.AnyTLS.Padding = randPadding()
@@ -158,7 +164,7 @@ func firstSetup() *State {
 		st.Disguise.Seed = mrand.Uint64() | 1
 		st.save()
 		if st.installed() {
-			svcDo("restart", svcWeb)
+			restartWeb()
 		}
 	}
 	if configStale(st) {
@@ -166,6 +172,12 @@ func firstSetup() *State {
 		ok("配置已按 dun %s 更新", version)
 	}
 	return st
+}
+
+func restartWeb() {
+	if err := svcDo("restart", svcWeb); err != nil {
+		die("重启 dun 服务失败：%v", err)
+	}
 }
 
 // 升级 dun 以后配置格式可能变了，和按新版本生成的对不上就要重新应用
@@ -212,13 +224,29 @@ func main() {
 	if initSys == "" {
 		die("没找到 systemd 或 OpenRC，这个系统用不了")
 	}
+	dispatch(args)
+}
+
+func dispatch(args []string) {
+	switch args[0] {
+	case "log": // 排错时不能先读状态、装内核或同步配置
+		if err := svcLog(100, false); err != nil {
+			die("%v", err)
+		}
+		return
+	case "restart", "stop", "start":
+		if err := manageServices(args[0]); err != nil {
+			die("%v", err)
+		}
+		return
+	}
 	st := firstSetup()
 	switch args[0] {
 	case "":
 		menu(st)
 	case "apply": // 升级后由 dun upgrade 调用，配置同步在 firstSetup 里已经做了
 		if st.installed() {
-			svcDo("restart", svcWeb)
+			restartWeb()
 		}
 	case "install":
 		switch args[1] {
@@ -271,16 +299,12 @@ func main() {
 		} else {
 			ok("拉到 %d 个优选 IP", n)
 		}
-	case "restart", "stop", "start":
-		for _, s := range activeSvcs() {
-			svcDo(args[0], s)
-		}
-	case "log":
-		svcLog(100, false)
 	case "update":
 		updateCore(st)
 	case "upgrade":
-		updateSelf()
+		if _, err := updateSelf(); err != nil {
+			die("%v", err)
+		}
 	case "renew":
 		if st.TLS == nil || st.Zone == nil {
 			die("没有用到证书的协议")
