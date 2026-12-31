@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
 	"testing"
 	"time"
 )
@@ -100,8 +99,8 @@ func dialWebTLS(t *testing.T, srv *http.Server, proto string) net.Conn {
 
 func TestFallbackStalledBody(t *testing.T) {
 	srv := fallbackServer(&State{})
-	if srv.ReadTimeout <= 0 || srv.WriteTimeout <= 0 {
-		t.Fatal("missing fallback read/write timeout")
+	if srv.ReadTimeout <= 0 {
+		t.Fatal("missing fallback read timeout")
 	}
 	srv.ReadTimeout = webTimeout
 	result := make(chan error, 1)
@@ -121,6 +120,93 @@ func TestFallbackStalledBody(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("body read hung")
+	}
+}
+
+func TestFallbackWriteTimeout(t *testing.T) {
+	srv := fallbackServer(&State{})
+	if srv.WriteTimeout <= 0 {
+		t.Fatal("missing fallback write timeout")
+	}
+	srv.WriteTimeout = webTimeout
+	result := make(chan error, 1)
+	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		io.WriteString(w, "first")
+		if err := rc.Flush(); err != nil {
+			result <- err
+			return
+		}
+		time.Sleep(2 * webTimeout)
+		_, err := io.WriteString(w, "late")
+		if err == nil {
+			err = rc.Flush() // 小块写入可能只进了缓冲区
+		}
+		result <- err
+	})
+	s := startWebTest(t, srv, false)
+	resp, err := s.Client().Get(s.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if resp.ProtoMajor != 1 || string(body) != "first" || err == nil {
+		t.Fatalf("%s body=%q, err=%v", resp.Proto, body, err)
+	}
+	var ne net.Error
+	if err := <-result; !errors.As(err, &ne) || !ne.Timeout() {
+		t.Fatalf("late write = %v, want timeout", err)
+	}
+}
+
+func TestFallbackProxyBody(t *testing.T) {
+	canceled := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "first")
+		w.(http.Flusher).Flush()
+		if r.URL.Path == "/stall" {
+			<-r.Context().Done()
+			close(canceled)
+			return
+		}
+		io.WriteString(w, "last")
+	}))
+	t.Cleanup(up.Close)
+	p := proxyHandler(up.URL).(*disguiseProxy)
+	if p.timeout <= 0 || p.timeout > time.Minute {
+		t.Fatalf("disguise timeout = %v", p.timeout)
+	}
+	p.timeout = 2 * webTimeout
+	srv := fallbackServer(&State{})
+	srv.Handler = p
+	srv.WriteTimeout = webTimeout
+	s := startWebTest(t, srv, false)
+	for _, path := range []string{"/healthy", "/stall"} {
+		start := time.Now()
+		resp, err := s.Client().Get(s.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || resp.ProtoMajor != 1 {
+			t.Fatalf("%s: %s %s", path, resp.Proto, resp.Status)
+		}
+		if path == "/healthy" {
+			if err != nil || string(body) != "firstlast" {
+				t.Fatalf("healthy body=%q, err=%v", body, err)
+			}
+			continue
+		}
+		if d := time.Since(start); string(body) != "first" || !errors.Is(err, io.ErrUnexpectedEOF) || d < p.timeout || d > time.Second {
+			t.Fatalf("stalled body=%q after %v, err=%v", body, d, err)
+		}
+		select {
+		case <-canceled:
+		case <-time.After(time.Second):
+			t.Fatal("upstream request still open")
+		}
 	}
 }
 
@@ -167,7 +253,7 @@ func TestDisguiseProxy(t *testing.T) {
 		io.WriteString(w, "ok")
 	}))
 	t.Cleanup(up.Close)
-	p := proxyHandler(up.URL).(*httputil.ReverseProxy)
+	p := proxyHandler(up.URL).(*disguiseProxy)
 	tr, ok := p.Transport.(*http.Transport)
 	if !ok || tr == http.DefaultTransport || tr.ResponseHeaderTimeout <= 0 || tr.TLSHandshakeTimeout <= 0 || tr.ExpectContinueTimeout <= 0 || tr.IdleConnTimeout <= 0 {
 		t.Fatal("missing dedicated bounded transport")

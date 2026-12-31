@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	_ "embed"
 	"fmt"
@@ -67,6 +68,18 @@ func loginHandler(seed uint64) http.Handler {
 	})
 }
 
+type disguiseProxy struct {
+	*httputil.ReverseProxy
+	timeout time.Duration
+}
+
+func (p *disguiseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 上游发出响应头后可能停在读响应体，等不到下一次下游写入触发 WriteTimeout。
+	ctx, cancel := context.WithTimeout(r.Context(), p.timeout)
+	defer cancel()
+	p.ReverseProxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
 func proxyHandler(raw string) http.Handler {
 	target, err := url.Parse(raw)
 	if err != nil || target.Host == "" {
@@ -78,7 +91,7 @@ func proxyHandler(raw string) http.Handler {
 	tr.TLSHandshakeTimeout = 5 * time.Second
 	tr.ResponseHeaderTimeout = 15 * time.Second
 	tr.IdleConnTimeout = time.Minute
-	return &httputil.ReverseProxy{
+	proxy := &httputil.ReverseProxy{
 		Transport: tr,
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
@@ -105,6 +118,7 @@ func proxyHandler(raw string) http.Handler {
 			io.WriteString(w, "502 Bad Gateway")
 		},
 	}
+	return &disguiseProxy{ReverseProxy: proxy, timeout: time.Minute}
 }
 
 func siteHandler(st *State, ws bool) http.Handler {
