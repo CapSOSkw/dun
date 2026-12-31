@@ -781,6 +781,10 @@ func menuHome(st *State) {
 		if width >= 80 && i == 2 {
 			col = 1
 		}
+		if col == 1 && i == 3 {
+			// 右栏组间留空，避开左栏第 4 项宽度随终端变化的「–」。
+			cols[col] = append(cols[col], "")
+		}
 		rows := append(cols[col], heading(out, group.title, colWidth))
 		for _, item := range group.items {
 			rows = append(rows, wrapCells(fmt.Sprintf("%2d. %s", n, item), colWidth))
@@ -793,7 +797,7 @@ func menuHome(st *State) {
 		if i < len(cols[0]) {
 			line = cols[0][i]
 		}
-		if i < len(cols[1]) {
+		if i < len(cols[1]) && cols[1][i] != "" {
 			line += strings.Repeat(" ", width-colWidth-displayWidth(line)) + cols[1][i]
 		}
 		fmt.Fprintln(out, line)

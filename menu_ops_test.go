@@ -75,21 +75,26 @@ func menuStates() []State {
 }
 
 // 独立核对样例中的 ASCII、中日韩文字和宽度有歧义的符号，不依赖渲染器的列宽计算。
+func sampleCells(s string, ambiguous int) int {
+	cells := 0
+	for _, r := range s {
+		switch {
+		case r < 128:
+			cells++
+		case strings.ContainsRune("─–—·→", r):
+			cells += ambiguous
+		default:
+			cells += 2
+		}
+	}
+	return cells
+}
+
 func checkTerminalWidths(t *testing.T, out string, width int) {
 	t.Helper()
 	for _, line := range strings.Split(out, "\n") {
 		for _, ambiguous := range []int{1, 2} {
-			cells := 0
-			for _, r := range line {
-				switch {
-				case r < 128:
-					cells++
-				case strings.ContainsRune("─–—·→", r):
-					cells += ambiguous
-				default:
-					cells += 2
-				}
-			}
+			cells := sampleCells(line, ambiguous)
 			if cells > width {
 				t.Fatalf("歧义字符占 %d 列时 %d > %d: %q", ambiguous, cells, width, line)
 			}
@@ -127,12 +132,21 @@ func checkHome(t *testing.T, out string, w int, st State) {
 	tokens := regexp.MustCompile(`安装协议|订阅与伪装|节点维护|服务与系统|[0-9]+\. `)
 	for _, line := range strings.Split(out, "\n") {
 		for _, loc := range tokens.FindAllStringIndex(line, -1) {
+			if strings.HasSuffix(line, " ") {
+				t.Fatalf("菜单行末有多余空格: %q", line)
+			}
 			start := loc[0]
-			col := displayWidth(line[:start])
+			col := sampleCells(line[:start], 1)
 			side := 0
 			if w >= 80 && col >= w/2 {
 				side = 1
-				col -= (w + 5) / 2
+				wantStart := (w + 5) / 2
+				for _, ambiguous := range []int{1, 2} {
+					if got := sampleCells(line[:start], ambiguous); got != wantStart {
+						t.Fatalf("歧义字符占 %d 格时右栏始于第 %d 列，应为第 %d 列: %q", ambiguous, got+1, wantStart+1, line)
+					}
+				}
+				col -= wantStart
 			}
 			token := line[start:loc[1]]
 			if strings.HasSuffix(token, ". ") {
