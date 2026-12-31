@@ -2,13 +2,153 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"golang.org/x/crypto/acme"
 )
+
+func TestAuthorizationError(t *testing.T) {
+	zone := &Zone{Name: "example.org", ID: "private-zone", Account: "private-account",
+		NS: []string{"amy.ns.cloudflare.com", "bob.ns.cloudflare.com"}}
+	registrar := []string{"ns1.registrar.example", "ns2.registrar.example"}
+	missing := "No TXT record found at _acme-challenge.example.org"
+	for _, tc := range []struct {
+		name, detail string
+		zone         *Zone
+		public       []string // nil 表示不应查询
+		mismatch     bool
+	}{
+		{"registrar", missing, zone, registrar, true},
+		{"mixed case", "DNS problem: nO tXt ReCoRd FoUnD", zone, registrar, true},
+		{"partial", missing, zone, []string{"amy.ns.cloudflare.com", "ns2.registrar.example"}, true},
+		{"incomplete", missing, zone, []string{"amy.ns.cloudflare.com"}, true},
+		{"matched", missing, zone, []string{"BOB.NS.CLOUDFLARE.COM.", "amy.ns.cloudflare.com."}, false},
+		{"duplicates", missing, &Zone{Name: " example.org ", NS: []string{" AMY.NS.CLOUDFLARE.COM. ", "amy.ns.cloudflare.com", ""}},
+			[]string{"", ".", "amy.ns.cloudflare.com", " AMY.NS.CLOUDFLARE.COM. "}, false},
+		{"rate limited", "urn:ietf:params:acme:error:rateLimited", zone, nil, false},
+		{"incorrect TXT", "Incorrect TXT record", zone, nil, false},
+		{"network", "connection reset by peer", zone, nil, false},
+		{"missing zone", missing, nil, nil, false},
+		{"blank name", missing, &Zone{Name: "  ", NS: zone.NS}, nil, false},
+		{"missing assigned", missing, &Zone{Name: zone.Name}, nil, false},
+		{"blank assigned", missing, &Zone{Name: zone.Name, NS: []string{" ", "."}}, nil, false},
+		{"empty public", missing, zone, []string{}, false},
+		{"blank public", missing, zone, []string{" ", "."}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			realQuery := queryNS
+			t.Cleanup(func() { queryNS = realQuery })
+			calls := 0
+			queryNS = func(_ context.Context, server, name string) ([]string, error) {
+				calls++
+				if tc.public == nil || server != "1.1.1.1:53" || name != zone.Name {
+					t.Fatalf("unexpected lookup %q via %s", name, server)
+				}
+				return tc.public, nil
+			}
+			cause := &acme.AuthorizationError{Identifier: zone.Name, Errors: []error{errors.New(tc.detail)}}
+			got := authorizationError(t.Context(), tc.zone, cause)
+			if tc.public != nil && calls != 1 {
+				t.Fatalf("lookups = %d, want 1", calls)
+			}
+			want := "域名验证没通过: " + cause.Error()
+			if tc.mismatch {
+				if !errors.Is(got, cause) {
+					t.Fatalf("lost ACME cause: %v", got)
+				}
+				want += "\nexample.org 的 NS 委派与 Cloudflare 分配的记录不一致。当前公共 NS 为 " +
+					strings.Join(tc.public, "、") + "。请在域名注册商或子域名提供商处将 NS 设置为 amy.ns.cloudflare.com、bob.ns.cloudflare.com，等待生效后重试。"
+			}
+			if got.Error() != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestAuthorizationResolverFallback(t *testing.T) {
+	zone := &Zone{Name: "example.org", NS: []string{"amy.ns.cloudflare.com"}}
+	cause := errors.New("No TXT record found")
+	const original = "域名验证没通过: No TXT record found"
+	for _, tc := range []struct {
+		name     string
+		timeout  bool
+		second   []string
+		elapsed  time.Duration
+		mismatch bool
+	}{
+		{"errors", false, nil, 0, false},
+		{"timeouts", true, nil, 6 * time.Second, false},
+		{"error then match", false, zone.NS, 0, false},
+		{"timeout then mismatch", true, []string{"ns.registrar.example"}, 3 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				realQuery := queryNS
+				t.Cleanup(func() { queryNS = realQuery })
+				var servers []string
+				queryNS = func(ctx context.Context, server, _ string) ([]string, error) {
+					servers = append(servers, server)
+					if len(servers) == 2 && tc.second != nil {
+						return tc.second, nil
+					}
+					if tc.timeout {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					return []string{"partial.example"}, errors.New("lookup failed")
+				}
+				start := time.Now()
+				got := authorizationError(t.Context(), zone, cause)
+				if elapsed := time.Since(start); elapsed != tc.elapsed || strings.Join(servers, ",") != "1.1.1.1:53,8.8.8.8:53" {
+					t.Fatalf("servers = %v, elapsed = %v", servers, elapsed)
+				}
+				if tc.mismatch {
+					if !errors.Is(got, cause) || !strings.Contains(got.Error(), "ns.registrar.example") {
+						t.Fatalf("missing fallback diagnosis: %v", got)
+					}
+				} else if got.Error() != original {
+					t.Fatalf("unexpected diagnosis: %v", got)
+				}
+			})
+		})
+	}
+}
+
+func TestAuthorizationUDPTimeout(t *testing.T) {
+	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	realQuery := queryNS
+	t.Cleanup(func() { queryNS = realQuery })
+	queryNS = func(ctx context.Context, _, name string) ([]string, error) {
+		return realQuery(ctx, conn.LocalAddr().String(), name)
+	}
+	zone := &Zone{Name: "example.org", NS: []string{"amy.ns.cloudflare.com"}}
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	got := authorizationError(ctx, zone, errors.New("No TXT record found"))
+	if elapsed := time.Since(start); elapsed < 100*time.Millisecond || elapsed > time.Second || got.Error() != "域名验证没通过: No TXT record found" {
+		t.Fatalf("elapsed = %v, error = %v", elapsed, got)
+	}
+	conn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, _, err := conn.ReadFrom(make([]byte, 512)); err != nil {
+		t.Fatalf("no DNS query received on loopback: %v", err)
+	}
+}
 
 func TestSaveCert(t *testing.T) {
 	isolatePaths(t)

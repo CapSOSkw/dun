@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/acme"
@@ -54,6 +56,65 @@ func waitTXT(name, val string, ns []string) {
 	if len(ns) == 0 {
 		time.Sleep(20 * time.Second)
 	}
+}
+
+var queryNS = func(ctx context.Context, server, name string) ([]string, error) {
+	r := net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, network, server)
+	}}
+	records, err := r.LookupNS(ctx, strings.TrimSuffix(name, ".")+".")
+	if err != nil {
+		return nil, err
+	}
+	var hosts []string
+	for _, record := range records {
+		hosts = append(hosts, record.Host)
+	}
+	return hosts, nil
+}
+
+func normalizedNS(hosts []string) []string {
+	var names []string
+	for _, host := range hosts {
+		if name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), ".")); name != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+func authorizationError(ctx context.Context, zone *Zone, cause error) error {
+	original := fmt.Errorf("域名验证没通过: %v", cause)
+	if zone == nil || !strings.Contains(strings.ToLower(cause.Error()), "no txt record found") {
+		return original
+	}
+	name, assigned := strings.TrimSpace(zone.Name), normalizedNS(zone.NS)
+	if name == "" || len(assigned) == 0 {
+		return original
+	}
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	for _, server := range []string{"1.1.1.1:53", "8.8.8.8:53"} {
+		if ctx.Err() != nil {
+			break
+		}
+		attempt, stop := context.WithTimeout(ctx, 3*time.Second)
+		hosts, err := queryNS(attempt, server, name)
+		expired := attempt.Err() != nil
+		stop()
+		if err != nil || expired {
+			continue
+		}
+		public := normalizedNS(hosts)
+		if len(public) == 0 || slices.Equal(public, assigned) {
+			return original
+		}
+		return fmt.Errorf("域名验证没通过: %w\n%s 的 NS 委派与 Cloudflare 分配的记录不一致。当前公共 NS 为 %s。"+
+			"请在域名注册商或子域名提供商处将 NS 设置为 %s，等待生效后重试。",
+			cause, name, strings.Join(public, "、"), strings.Join(assigned, "、"))
+	}
+	return original
 }
 
 // 用 Cloudflare DNS 验证向 Let's Encrypt 申请证书
@@ -128,7 +189,7 @@ func obtainCert(st *State, c *CF) (chain, key []byte, err error) {
 		}
 		c.DNSDelete(zid, rid)
 		if err != nil {
-			return nil, nil, fmt.Errorf("域名验证没通过: %v", err)
+			return nil, nil, authorizationError(ctx, st.Zone, err)
 		}
 	}
 	if order, err = cl.WaitOrder(ctx, order.URI); err != nil {
