@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -46,6 +47,7 @@ func pickProto(st *State) string {
 	for _, k := range ks {
 		ls = append(ls, protoLabel(k))
 	}
+	menuTitle(os.Stderr, "选择协议")
 	i := choose(ls, 1)
 	if i < 0 {
 		return ""
@@ -135,7 +137,7 @@ func showLinks(st *State) {
 			} else {
 				fmt.Println(s[:min(len(s), 60)] + "…")
 			}
-			printQR(s)
+			showQR(s)
 			fmt.Println()
 		}
 	}
@@ -263,9 +265,14 @@ func removeOne(st *State) {
 }
 
 func manageServices(action string) error {
+	return errors.Join(runServiceAction(action)...)
+}
+
+// 命令行汇总错误后退出，交互菜单逐项显示并继续接受输入。
+func runServiceAction(action string) []error {
 	services := activeSvcs()
 	if len(services) == 0 {
-		return errors.New("没有可操作的服务")
+		return []error{errors.New("没有可操作的服务")}
 	}
 	var errs []error
 	for _, s := range services {
@@ -275,26 +282,57 @@ func manageServices(action string) error {
 			ok("%s %s 执行成功", s, action)
 		}
 	}
-	return errors.Join(errs...)
+	return errs
+}
+
+func emptyServiceMenu() {
+	menuTitle(os.Stderr, "服务管理")
+	info("尚未安装协议，没有可操作的服务。")
+	footer(os.Stderr, "0 返回主菜单")
+	for {
+		if menuPrompt("1") == "0" || eofIn == in {
+			return
+		}
+		warn("请输入 0 返回主菜单。")
+	}
 }
 
 func serviceMenu() {
-	i := choose([]string{"重启", "停止", "启动", "看最近日志", "实时日志（Ctrl+C 退出）"}, 1)
-	switch i {
-	case 0, 1, 2:
-		if err := manageServices([]string{"restart", "stop", "start"}[i]); err != nil {
-			warn("%v", err)
-		} else if i == 1 {
-			info("开机还会自动启动；要彻底停用就卸载")
+	out := os.Stderr
+	w := termWidth(out)
+	menuTitle(out, "服务管理")
+	fmt.Fprintln(out, heading(out, "服务操作", w))
+	fieldLine(out, w, " ", "1. 重启 [默认]", "2. 停止", "3. 启动")
+	fmt.Fprintln(out, heading(out, "查看日志", w))
+	fieldLine(out, w, " ", "4. 最近 80 行", "5. 实时日志（Ctrl+C 退出）")
+	footer(out, "0 返回主菜单   直接回车将重启服务")
+	for {
+		choice := menuPrompt("1")
+		if eofIn == in || choice == "0" {
+			return
 		}
-	case 3:
-		showLog(80, false)
-	case 4:
-		showLog(30, true)
+		switch choice {
+		case "1", "2", "3":
+			action := map[string]string{"1": "restart", "2": "stop", "3": "start"}[choice]
+			errs := runServiceAction(action)
+			for _, err := range errs {
+				errorLine("%v", err)
+			}
+			if len(errs) == 0 && action == "stop" {
+				info("开机还会自动启动；要彻底停用就卸载")
+			}
+		case "4":
+			showLog(80, false)
+		case "5":
+			showLog(30, true)
+		default:
+			warn("请输入 1–5，或输入 0 返回。")
+		}
 	}
 }
 
 func disguiseMenu(st *State) {
+	menuTitle(os.Stderr, "伪装站")
 	if st.Reality == nil && st.WS == nil && st.Argo == nil {
 		warn("伪装站是给 Reality、CF WS 和 Argo 用的，先装其中一个")
 		return
@@ -359,6 +397,7 @@ func cfipMenu(st *State) {
 		return
 	}
 	for {
+		menuTitle(os.Stderr, "优选地址和订阅")
 		wc := loadWetest()
 		onoff := func(b bool) string {
 			if b {
@@ -370,14 +409,14 @@ func cfipMenu(st *State) {
 		if !wc.Time.IsZero() {
 			upd = wc.Time.Local().Format("01-02 15:04")
 		}
-		fmt.Fprintf(os.Stderr, "  东京优选 IP（内置）：%s，Argo %d 个、CF WS %d 个   自选：%d 个\n",
+		menuLine("  东京优选 IP（内置）：%s，Argo %d 个、CF WS %d 个   自选：%d 个",
 			onoff(!st.CFIP.NoTokyo), len(tokyoIPs), len(tokyoWSIPs), len(customAddrs()))
-		fmt.Fprintf(os.Stderr, "  wetest 三网优选 IP：%s，%d 个，更新于 %s\n", onoff(st.CFIP.Wetest), len(wc.Items), upd)
+		menuLine("  wetest 三网优选 IP：%s，%d 个，更新于 %s", onoff(st.CFIP.Wetest), len(wc.Items), upd)
 		nd := len(builtinDomains)
 		if wc.Checked {
 			nd = len(wc.Domains)
 		}
-		fmt.Fprintf(os.Stderr, "  内置优选域名：%s，%d/%d 个能用   IPv6 优选：%s\n",
+		menuLine("  内置优选域名：%s，%d/%d 个能用   IPv6 优选：%s",
 			onoff(st.CFIP.Domains), nd, len(builtinDomains), onoff(st.CFIP.V6))
 		var parts []string
 		if st.WS != nil {
@@ -390,7 +429,7 @@ func cfipMenu(st *State) {
 			}
 			parts = append(parts, fmt.Sprintf("Argo %d 个（UDP 版：%s）", m, onoff(!st.CFIP.NoH3)))
 		}
-		fmt.Fprintf(os.Stderr, "  订阅里的节点：%s\n", strings.Join(parts, "，"))
+		menuLine("  订阅里的节点：%s", strings.Join(parts, "，"))
 		i := choose([]string{"立即刷新 wetest 和内置域名", "查看全部优选地址", "添加自选地址", "清空自选地址",
 			"开关 wetest 三网优选 IP（默认关：电信多半落新加坡）", "开关 内置优选域名（默认关）", "开关 IPv6 优选 IP",
 			"开关 Argo 的 UDP（h3）版节点", "重置订阅地址（旧订阅失效）", "开关 东京优选 IP（内置）"}, 1)
@@ -622,108 +661,173 @@ func uninstallAll(st *State) {
 	os.Exit(0)
 }
 
+func menuProxyURL(raw, token string) string {
+	const hidden = "[已隐藏]"
+	if u, err := url.Parse(raw); err != nil || u.User != nil {
+		return hidden
+	}
+	// 订阅路由匹配解码后的路径。逐层解码整串，同时检查查询、片段和不透明部分。
+	token = strings.ToLower(token)
+	for s := raw; ; {
+		if token != "" && strings.Contains(strings.ToLower(s), token) {
+			return hidden
+		}
+		decoded, err := url.PathUnescape(s)
+		if err != nil {
+			return hidden
+		}
+		if decoded == s {
+			return raw
+		}
+		s = decoded
+	}
+}
+
 func statusLine(st *State) {
-	run := func(n string) string {
-		if svcActive(n) {
-			return "\033[32m运行中\033[0m"
-		}
-		return "\033[33m未运行\033[0m"
-	}
-	p := func(installed bool, s string) string {
-		if installed {
-			return s
-		}
-		return "未装"
-	}
-	fmt.Printf("  sing-box %s %s   dun 服务 %s\n", sbVersion(), run(svcBox), run(svcWeb))
-	if a := st.Argo; a != nil && a.External {
-		fmt.Printf("  Xray %s %s   隧道：复用 %s\n", xrayVersion(), run(svcXray), a.tunnelLabel())
-	} else if a != nil {
-		fmt.Printf("  Xray %s %s   cloudflared %s %s\n", xrayVersion(), run(svcXray), cfdVersion(), run(svcArgo))
-	}
-	r, a, w := "", "", ""
-	if st.Reality != nil {
-		r = fmt.Sprintf("端口 %d", st.Reality.Port)
-	}
-	if st.AnyTLS != nil {
-		a = fmt.Sprintf("端口 %d", st.AnyTLS.Port)
-	}
-	if st.WS != nil {
-		w = st.WS.Host
-	}
-	fmt.Printf("  Reality 偷自己: %s   AnyTLS: %s   CF WS: %s\n", p(st.Reality != nil, r), p(st.AnyTLS != nil, a), p(st.WS != nil, w))
-	h := ""
-	if st.Hy2 != nil {
-		h = fmt.Sprintf("UDP %d", st.Hy2.Port)
-		if st.Hy2.HopStart > 0 {
-			h += fmt.Sprintf("（跳跃 %d-%d）", st.Hy2.HopStart, st.Hy2.HopEnd)
+	out := os.Stdout
+	w := termWidth(out)
+	row := func(label string, fields ...string) {
+		if len(fields) > 0 {
+			fieldLine(out, w, label+strings.Repeat(" ", 8-displayWidth(label)), fields...)
 		}
 	}
-	t, g := "", ""
-	if st.TUIC != nil {
-		t = fmt.Sprintf("UDP %d", st.TUIC.Port)
+	installed := st.installed()
+	service := func(name, ver, unit string) string {
+		return strings.TrimSpace(name+" "+ver) + " " + serviceStatus(out, svcActive(unit))
 	}
-	if st.Argo != nil {
-		g = st.Argo.Host
+	row("服务", service("sing-box", sbVersion(), svcBox), service("dun", "", svcWeb))
+	if a := st.Argo; a != nil {
+		xray := service("Xray", xrayVersion(), svcXray)
+		if a.External {
+			row("", xray, "隧道 复用 "+a.tunnelLabel())
+		} else {
+			row("", xray, service("cloudflared", cfdVersion(), svcArgo))
+		}
 	}
-	fmt.Printf("  Hysteria2: %s   TUIC v5: %s   Argo 隧道: %s\n", p(st.Hy2 != nil, h), p(st.TUIC != nil, t), p(st.Argo != nil, g))
-	if st.TLS != nil {
-		fmt.Printf("  节点域名: %s\n", st.TLS.Host)
+
+	var tcp, udp, entry, missing []string
+	add := func(group *[]string, name, detail string) {
+		if detail == "" {
+			missing = append(missing, name)
+		} else {
+			*group = append(*group, name+" "+detail)
+		}
+	}
+	var reality, anytls, ws, hy2, tuic, argo string
+	if r := st.Reality; r != nil {
+		reality = fmt.Sprint(r.Port)
+	}
+	if a := st.AnyTLS; a != nil {
+		anytls = fmt.Sprint(a.Port)
+	}
+	if s := st.WS; s != nil {
+		ws = s.Host
+	}
+	if h := st.Hy2; h != nil {
+		hy2 = fmt.Sprint(h.Port)
+		if h.HopStart > 0 {
+			hy2 += fmt.Sprintf("   跳跃 %d–%d", h.HopStart, h.HopEnd)
+		}
+	}
+	if t := st.TUIC; t != nil {
+		tuic = fmt.Sprint(t.Port)
+	}
+	if a := st.Argo; a != nil {
+		argo = a.Host
+	}
+	add(&tcp, "Reality", reality)
+	add(&tcp, "AnyTLS", anytls)
+	add(&entry, "CF WS", ws)
+	add(&udp, "Hysteria2", hy2)
+	add(&udp, "TUIC v5", tuic)
+	add(&entry, "Argo", argo)
+	if !installed {
+		row("未安装", strings.Join(missing[:3], " / "), strings.Join(missing[3:], " / "))
+	} else {
+		if len(missing) >= 3 {
+			row("已安装", slices.Concat(tcp, udp, entry)...)
+		} else {
+			row("TCP", tcp...)
+			row("UDP", udp...)
+			row("入口", entry...)
+		}
+		if len(missing) > 0 {
+			row("未安装", strings.Join(missing, " / "))
+		}
+	}
+
+	host, disguise := "未配置", "未配置"
+	if installed && st.TLS != nil && st.TLS.Host != "" {
+		host = st.TLS.Host
 	}
 	if st.Reality != nil || st.WS != nil || st.Argo != nil {
-		d := "伪装登录页"
+		disguise = "登录页"
 		if st.Disguise.Mode == "proxy" {
-			d = "反代 " + st.Disguise.URL
+			disguise = "反代 " + menuProxyURL(st.Disguise.URL, st.Token)
 		}
-		fmt.Printf("  伪装站: %s\n", d)
 	}
+	row("节点", "域名 "+host, "伪装站 "+disguise)
+}
+
+var menuGroups = []struct {
+	title string
+	items []string
+}{
+	{"安装协议", []string{"安装 Reality 偷自己", "安装 AnyTLS", "安装 CF WS", "一起安装 1–3 项",
+		"安装 HY2 / TUIC v5（UDP）", "Argo 隧道（VLESS + XHTTP）"}},
+	{"订阅与伪装", []string{"订阅与节点链接", "mihomo / Clash 配置", "优选地址和订阅", "伪装站（登录页 / 反代）"}},
+	{"节点维护", []string{"修改端口", "重置密码 / UUID", "卸载单个协议"}},
+	{"服务与系统", []string{"服务管理与日志", "更新内核", "开启 BBR", "IP 变更后同步解析",
+		"更换节点域名", "更换 CF 账号", "更新 dun", "全部卸载"}},
 }
 
 func menuHome(st *State) {
-	fmt.Print("\033[H\033[2J")
-	fmt.Printf("════════════════ dun %s ════════════════\n", version)
+	out := os.Stdout
+	clearScreen(out)
+	menuTitle(out, "主菜单")
 	statusLine(st)
-	fmt.Println("────────────────────────────────────────────")
-	if st.installed() {
-		fmt.Println(`  7. 查看订阅和节点链接
-  8. 查看 mihomo / Clash 配置
- 14. 服务：启动 / 重启 / 停止 / 日志`)
-	} else {
-		fmt.Println("  4. 三个一起装（Reality 偷自己 / AnyTLS / CF WS）")
-	}
-	fmt.Println("  输入 ? 看完整菜单，或直接输入编号    0 或 q 退出")
-}
 
-const fullMenu = `  1. 安装 Reality 偷自己
-  2. 安装 AnyTLS
-  3. 安装 CF WS（套 Cloudflare）
-  4. 三个一起装
-  5. 安装 HY2 | TUIC5（UDP，线路差的机器用）
-  6. Argo 隧道（VLESS + XHTTP，VPS 不开端口）
-  7. 查看订阅和节点链接
-  8. 查看 mihomo / Clash 配置
-  9. 优选地址和订阅
- 10. 伪装站：登录页 / 反代网站
- 11. 修改端口
- 12. 重置密码 / UUID
- 13. 卸载单个协议
- 14. 服务：启动 / 重启 / 停止 / 日志
- 15. 更新内核（sing-box / Xray / cloudflared）
- 16. 开启 BBR
- 17. IP 变了：同步解析
- 18. 更换节点域名
- 19. 更换 CF 账号
- 20. 更新 dun
- 21. 全部卸载
-  0. 退出（或 q）
-`
+	width := termWidth(out)
+	colWidth := width
+	if width >= 80 {
+		colWidth = (width - 4) / 2
+	}
+	var cols [2][]string
+	col, n := 0, 1
+	for i, group := range menuGroups {
+		if width >= 80 && i == 2 {
+			col = 1
+		}
+		if col == 1 && i == 3 {
+			// 右栏组间留空，避开左栏第 4 项宽度随终端变化的「–」。
+			cols[col] = append(cols[col], "")
+		}
+		rows := append(cols[col], heading(out, group.title, colWidth))
+		for _, item := range group.items {
+			rows = append(rows, wrapCells(fmt.Sprintf("%2d. %s", n, item), colWidth))
+			n++
+		}
+		cols[col] = rows
+	}
+	for i := 0; i < max(len(cols[0]), len(cols[1])); i++ {
+		line := ""
+		if i < len(cols[0]) {
+			line = cols[0][i]
+		}
+		if i < len(cols[1]) && cols[1][i] != "" {
+			line += strings.Repeat(" ", width-colWidth-displayWidth(line)) + cols[1][i]
+		}
+		fmt.Fprintln(out, line)
+	}
+	footer(out, "输入编号 1–21   0 / q 退出")
+}
 
 func menu(st *State) {
 	menuHome(st)
 	for {
-		switch ask("请选择", "") {
+		switch menuPrompt("") {
 		case "?":
-			fmt.Print(fullMenu)
+			info("输入编号 1–21，或输入 0 / q 退出")
 			continue
 		case "1":
 			installReality(st)
@@ -755,7 +859,16 @@ func menu(st *State) {
 		case "13":
 			removeOne(st)
 		case "14":
-			serviceMenu()
+			if st.installed() {
+				serviceMenu()
+			} else {
+				emptyServiceMenu()
+			}
+			if eofIn == in {
+				return
+			}
+			menuHome(st)
+			continue
 		case "15":
 			updateCore(st)
 		case "16":
@@ -783,7 +896,7 @@ func menu(st *State) {
 		case "0", "q":
 			return
 		default:
-			warn("输入有误，请输入 1–21、?、0 或 q")
+			warn("输入有误，请输入 1–21、0 或 q")
 			continue
 		}
 		pause()
