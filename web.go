@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	_ "embed"
 	"fmt"
@@ -67,13 +68,31 @@ func loginHandler(seed uint64) http.Handler {
 	})
 }
 
+type disguiseProxy struct {
+	*httputil.ReverseProxy
+	timeout time.Duration
+}
+
+func (p *disguiseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 上游发出响应头后可能停在读响应体，等不到下一次下游写入触发 WriteTimeout。
+	ctx, cancel := context.WithTimeout(r.Context(), p.timeout)
+	defer cancel()
+	p.ReverseProxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
 func proxyHandler(raw string) http.Handler {
 	target, err := url.Parse(raw)
 	if err != nil || target.Host == "" {
 		return loginHandler(0)
 	}
 	origin := target.Scheme + "://" + target.Host
-	return &httputil.ReverseProxy{
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	tr.TLSHandshakeTimeout = 5 * time.Second
+	tr.ResponseHeaderTimeout = 15 * time.Second
+	tr.IdleConnTimeout = time.Minute
+	proxy := &httputil.ReverseProxy{
+		Transport: tr,
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
 			r.Out.Host = target.Host
@@ -99,6 +118,7 @@ func proxyHandler(raw string) http.Handler {
 			io.WriteString(w, "502 Bad Gateway")
 		},
 	}
+	return &disguiseProxy{ReverseProxy: proxy, timeout: time.Minute}
 }
 
 func siteHandler(st *State, ws bool) http.Handler {
@@ -185,6 +205,34 @@ func serveSub(w http.ResponseWriter, clash bool) {
 	io.WriteString(w, subV2ray(st))
 }
 
+func fallbackServer(st *State) *http.Server {
+	ch := &certHolder{}
+	return &http.Server{
+		Handler:           siteHandler(st, false),
+		TLSConfig:         &tls.Config{GetCertificate: ch.get, MinVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1"}},
+		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      time.Minute,
+		IdleTimeout:       time.Minute, // HTTP/2 也用这个值回收空闲连接
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout:  30 * time.Second,
+			PingTimeout:      10 * time.Second,
+			WriteByteTimeout: 30 * time.Second,
+		},
+		ErrorLog: quietLog,
+	}
+}
+
+// WS 和 Argo XHTTP 允许长连接，只限制读请求头和请求之间的空闲时间。
+func streamServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       time.Minute,
+		ErrorLog:          quietLog,
+	}
+}
+
 func serve() {
 	detectOS()
 	st := loadState()
@@ -193,13 +241,7 @@ func serve() {
 	}
 	errs := make(chan error, 4)
 	if st.Reality != nil && st.TLS != nil {
-		ch := &certHolder{}
-		srv := &http.Server{
-			Handler:           siteHandler(st, false),
-			TLSConfig:         &tls.Config{GetCertificate: ch.get, MinVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1"}},
-			ReadHeaderTimeout: 15 * time.Second,
-			ErrorLog:          quietLog,
-		}
+		srv := fallbackServer(st)
 		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", st.Reality.Fallback))
 		if err != nil {
 			log.Fatalf("伪装站监听失败: %v", err)
@@ -207,7 +249,7 @@ func serve() {
 		go func() { errs <- srv.ServeTLS(ln, "", "") }()
 	}
 	if st.WS != nil {
-		srv := &http.Server{Handler: siteHandler(st, true), ReadHeaderTimeout: 15 * time.Second, ErrorLog: quietLog}
+		srv := streamServer(siteHandler(st, true))
 		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", st.WS.Port))
 		if err != nil {
 			log.Fatalf("WS 端口监听失败: %v", err)
@@ -215,7 +257,7 @@ func serve() {
 		go func() { errs <- srv.Serve(ln) }()
 	}
 	if st.Argo != nil {
-		srv := &http.Server{Handler: argoHandler(st), ReadHeaderTimeout: 15 * time.Second, ErrorLog: quietLog}
+		srv := streamServer(argoHandler(st))
 		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", st.Argo.Web))
 		if err != nil {
 			log.Fatalf("Argo 伪装站监听失败: %v", err)
