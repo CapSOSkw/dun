@@ -202,13 +202,48 @@ func TestPlainSubmenus(t *testing.T) {
 
 func TestMenuPrivateProxy(t *testing.T) {
 	fakeApply(t)
+	t.Setenv("COLUMNS", "80")
 	st := menuStates()[1]
-	for _, raw := range []string{"https://user:SECRET-pass@example.com", subBase(&st) + "/clash"} {
+	st.Token = "synthetic"
+	render := func(raw string) string {
 		st.Disguise = Disguise{Mode: "proxy", URL: raw}
-		out := menuOutput("q\n", func() { menu(&st) })
-		if strings.Contains(out, "SECRET") || !strings.Contains(out, "反代 [已隐藏]") {
-			t.Fatal(out)
-		}
+		return strings.ReplaceAll(menuOutput("q\n", func() { menu(&st) }), "\n", "")
+	}
+	for _, raw := range []string{
+		"https://user:secret-pass@example.com",
+		"https://user@example.com",
+		"https://n.example.com/synthetic/clash",
+		"https://n.example.com/synthetic/sub",
+		"https://n.example.com/%73ynthetic/clash",
+		"https://n.example.com/syn%74hetic/sub",
+		"https://n.example.com/p?k=%73ynthetic",
+		"https://n.example.com/p#%73ynthetic",
+		"https://n.example.com/%2573ynthetic",
+		"https://n.example.com/%2573y%6Eth%65tic",
+		"https://n.example.com/%53YNTHETIC",
+		"https:%73ynthetic",
+		"https://n.example.com/%ZZ/secret",
+		"https://n.example.com/p?q=%7",
+		"https://n.example.com/p#%25ZZ",
+		"://bad-secret",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			out := render(raw)
+			if !strings.Contains(out, "反代 [已隐藏]") || strings.Contains(out, raw) ||
+				strings.Contains(strings.ToLower(out), st.Token) || strings.Contains(out, "secret") {
+				t.Fatal(out)
+			}
+		})
+	}
+	for _, raw := range []string{
+		menuStates()[2].Disguise.URL,
+		"https://www.example.com/a%20b/%E4%B8%AD%E6%96%87?q=a%20b#demo",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			if out := render(raw); !strings.Contains(out, "反代 "+raw) {
+				t.Fatal(out)
+			}
+		})
 	}
 }
 

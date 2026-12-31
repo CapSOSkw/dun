@@ -661,6 +661,28 @@ func uninstallAll(st *State) {
 	os.Exit(0)
 }
 
+func menuProxyURL(raw, token string) string {
+	const hidden = "[已隐藏]"
+	if u, err := url.Parse(raw); err != nil || u.User != nil {
+		return hidden
+	}
+	// 订阅路由匹配解码后的路径。逐层解码整串，同时检查查询、片段和不透明部分。
+	token = strings.ToLower(token)
+	for s := raw; ; {
+		if token != "" && strings.Contains(strings.ToLower(s), token) {
+			return hidden
+		}
+		decoded, err := url.PathUnescape(s)
+		if err != nil {
+			return hidden
+		}
+		if decoded == s {
+			return raw
+		}
+		s = decoded
+	}
+}
+
 func statusLine(st *State) {
 	out := os.Stdout
 	w := termWidth(out)
@@ -741,12 +763,7 @@ func statusLine(st *State) {
 	if st.Reality != nil || st.WS != nil || st.Argo != nil {
 		disguise = "登录页"
 		if st.Disguise.Mode == "proxy" {
-			target := st.Disguise.URL
-			// 手工写入的反代地址可能含有凭据或本机订阅路径。
-			if u, err := url.Parse(target); err != nil || u.User != nil || (st.Token != "" && strings.Contains(target, st.Token)) {
-				target = "[已隐藏]"
-			}
-			disguise = "反代 " + target
+			disguise = "反代 " + menuProxyURL(st.Disguise.URL, st.Token)
 		}
 	}
 	row("节点", "域名 "+host, "伪装站 "+disguise)
