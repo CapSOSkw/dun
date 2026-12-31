@@ -130,7 +130,11 @@ func showLinks(st *State) {
 	hr()
 	if confirm("显示二维码？", false) {
 		for _, s := range qrs {
-			fmt.Println(s[:min(len(s), 60)] + "…")
+			if s == subBase(st)+"/sub" {
+				fmt.Println("通用订阅")
+			} else {
+				fmt.Println(s[:min(len(s), 60)] + "…")
+			}
 			printQR(s)
 			fmt.Println()
 		}
@@ -215,7 +219,7 @@ func changePort(st *State) {
 		return
 	}
 	ok("端口已改成 %d", port)
-	noticeNodeChange(oldBase, subBase(st))
+	noticeNodeChange(oldBase, subBase(st), false)
 }
 
 func resetSecret(st *State) {
@@ -728,13 +732,9 @@ func menu(st *State) {
 			installAnyTLS(st)
 			showLinks(st)
 		case "3":
-			installWS(st)
-			showLinks(st)
+			installAndShow(st, "ws")
 		case "4":
-			installReality(st)
-			installAnyTLS(st)
-			installWS(st)
-			showLinks(st)
+			installAndShow(st, "all")
 		case "5":
 			installUDP(st)
 			showLinks(st)
@@ -763,7 +763,7 @@ func menu(st *State) {
 		case "17":
 			syncIP(st)
 		case "18":
-			changeNodeHost(st)
+			changeNodeHost(st, true)
 			showLinks(st)
 		case "19":
 			changeCF(st)

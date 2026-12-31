@@ -248,7 +248,7 @@ func certLabel(st *State) string {
 }
 
 // 节点域名被盯上了，或者从老版本的单域名证书升级上来，就换一个
-func changeNodeHost(st *State) {
+func changeNodeHost(st *State, linksFollow bool) {
 	if st.TLS == nil {
 		warn("还没装用节点域名的协议")
 		return
@@ -269,7 +269,7 @@ func changeNodeHost(st *State) {
 	applyAll(st)
 	dnsDrop(st, c, old.Host, old.RecordID, old.Backup)
 	ok("节点域名已换成 %s，旧的解析删了", fresh.Host)
-	noticeNodeChange(oldBase, subBase(st))
+	noticeNodeChange(oldBase, subBase(st), linksFollow)
 }
 
 func tlsHostRelease(st *State) {
@@ -351,7 +351,6 @@ func installWS(st *State) {
 	fmt.Fprintln(os.Stderr)
 	info("CF WS 单独用一个子域名，会开 CF 代理（橙云）")
 	host, bk := cfPickHost(st, c, "WS 域名")
-	oldBase := subBase(st)
 	ensureToken(st)
 	st.WS = &WS{Host: host, Port: port, PubPort: pub, Inner: randPort(st, port), UUID: newUUID(),
 		Path: "/" + randLabel(10), Backup: bk}
@@ -370,7 +369,6 @@ func installWS(st *State) {
 		}
 	}
 	ok("CF WS 安装完成，新解析生效可能要一两分钟")
-	noticeSubChange(oldBase, subBase(st))
 }
 
 func removeReality(st *State) {
@@ -384,7 +382,7 @@ func removeReality(st *State) {
 	tlsHostRelease(st)
 	zoneRelease(st)
 	ok("Reality 已卸载")
-	noticeSubChange(oldBase, subBase(st))
+	noticeSubChange(oldBase, subBase(st), false)
 }
 
 func removeAnyTLS(st *State) {
@@ -421,7 +419,7 @@ func removeWS(st *State) {
 	}
 	zoneRelease(st)
 	ok("CF WS 已卸载")
-	noticeSubChange(oldBase, subBase(st))
+	noticeSubChange(oldBase, subBase(st), false)
 }
 
 // UDP 端口里找一段没人用的；avoid 是本脚本别的 UDP 协议（TUIC）的端口，还没起来时 /proc 里查不到

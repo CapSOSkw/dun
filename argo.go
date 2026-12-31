@@ -677,7 +677,7 @@ func argoSyncIngress(st *State, c *CF) error {
 }
 
 // 从外面完整走一遍：解析（直接问 1.1.1.1，免得本机缓存了「不存在」）→ CF → 隧道 → dun 的伪装站
-func argoProbe(st *State) {
+var argoProbe = func(st *State) {
 	host := st.Argo.Host
 	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "udp", "1.1.1.1:53")
@@ -864,7 +864,6 @@ func installArgo(st *State) {
 	// 下面开始动 CF 上的路由和解析。先把状态（含原有解析的备份）存下来，中途断了也能用「卸载 Argo」收拾干净。
 	// 这里和下面那次保存都在 applyAll 的预检之前，是故意的：预检不过时 state.json 里留着 Argo，
 	// 才能在菜单里卸载 Argo，清掉 CF 上已经建好的隧道和解析
-	oldBase := subBase(st)
 	ensureToken(st)
 	st.Argo = a
 	st.save()
@@ -896,7 +895,6 @@ func installArgo(st *State) {
 		}
 	}
 	ok("Argo 隧道安装完成，新解析生效可能要一两分钟")
-	noticeSubChange(oldBase, subBase(st))
 }
 
 func removeArgo(st *State) {
@@ -924,7 +922,7 @@ func removeArgo(st *State) {
 	}
 	zoneRelease(st)
 	ok("Argo 隧道已卸载")
-	noticeSubChange(oldBase, subBase(st))
+	noticeSubChange(oldBase, subBase(st), false)
 }
 
 // 卸载 Argo 用的 CF 账号，登不上返回 nil；测试里换掉，不读真凭据、不发请求
@@ -993,8 +991,7 @@ func argoStatus(st *State) {
 // 菜单「Argo 隧道」：没装就装，装了就管理
 func argoMenu(st *State) {
 	if st.Argo == nil {
-		installArgo(st)
-		showLinks(st)
+		installAndShow(st, "argo")
 		return
 	}
 	argoStatus(st)
