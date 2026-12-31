@@ -864,6 +864,7 @@ func installArgo(st *State) {
 	// 下面开始动 CF 上的路由和解析。先把状态（含原有解析的备份）存下来，中途断了也能用「卸载 Argo」收拾干净。
 	// 这里和下面那次保存都在 applyAll 的预检之前，是故意的：预检不过时 state.json 里留着 Argo，
 	// 才能在菜单里卸载 Argo，清掉 CF 上已经建好的隧道和解析
+	oldBase := subBase(st)
 	ensureToken(st)
 	st.Argo = a
 	st.save()
@@ -895,6 +896,7 @@ func installArgo(st *State) {
 		}
 	}
 	ok("Argo 隧道安装完成，新解析生效可能要一两分钟")
+	noticeSubChange(oldBase, subBase(st))
 }
 
 func removeArgo(st *State) {
@@ -910,6 +912,7 @@ func removeArgo(st *State) {
 	}
 	// 先按卸掉 Argo 的状态应用：预检不过什么都不动；停 Xray 和隧道（隧道上还挂着连接就删不掉）
 	// 在 applyAll 可回滚的阶段里做，失败会换回原来的配置、把服务起回来。成功后再清 CF 上的东西
+	oldBase := subBase(st)
 	st.Argo = nil
 	applyAll(st)
 	if c != nil && st.Zone != nil {
@@ -921,6 +924,7 @@ func removeArgo(st *State) {
 	}
 	zoneRelease(st)
 	ok("Argo 隧道已卸载")
+	noticeSubChange(oldBase, subBase(st))
 }
 
 // 卸载 Argo 用的 CF 账号，登不上返回 nil；测试里换掉，不读真凭据、不发请求

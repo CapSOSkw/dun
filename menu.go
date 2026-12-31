@@ -162,6 +162,7 @@ func changePort(st *State) {
 		warn("Argo 隧道不占公网端口，没有要改的")
 		return
 	}
+	oldBase := subBase(st)
 	oldPort, oldPub := curPorts(st, k)
 	var port int
 	if k == "hy2" || k == "tuic" {
@@ -213,7 +214,8 @@ func changePort(st *State) {
 		ok("CF 回源端口已同步成 %d；客户端还是连 CF 的 443，链接不用换", pub)
 		return
 	}
-	ok("端口已改成 %d，订阅会自动更新，单独导入的链接要重新导入", port)
+	ok("端口已改成 %d", port)
+	noticeNodeChange(oldBase, subBase(st))
 }
 
 func resetSecret(st *State) {
