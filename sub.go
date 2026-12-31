@@ -639,3 +639,30 @@ func subBase(st *State) string {
 	}
 	return ""
 }
+
+func noticeSubChange(oldBase, newBase string, linksFollow bool) {
+	if oldBase == "" || oldBase == newBase {
+		return
+	}
+	if newBase == "" {
+		warn("在线订阅已停用")
+		return
+	}
+	if linksFollow {
+		// showLinks 会列出两个地址。Argo 探测的是首页，订阅本身还需确认可用。
+		warn("订阅地址已变更，请先保留旧订阅，确认新订阅地址可访问后，再在客户端替换订阅地址或重新导入")
+		return
+	}
+	warn("订阅地址已变更，请在客户端替换订阅地址，或删除旧订阅后重新导入")
+	info("通用订阅：%s/sub", newBase)
+	info("Clash 订阅：%s/clash", newBase)
+}
+
+func noticeNodeChange(oldBase, newBase string, linksFollow bool) {
+	if oldBase == newBase && newBase != "" {
+		info("订阅会自动更新，单独导入的链接要重新导入")
+		return
+	}
+	noticeSubChange(oldBase, newBase, linksFollow)
+	info("单独导入的链接要重新导入")
+}

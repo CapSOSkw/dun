@@ -248,12 +248,13 @@ func certLabel(st *State) string {
 }
 
 // 节点域名被盯上了，或者从老版本的单域名证书升级上来，就换一个
-func changeNodeHost(st *State) {
+func changeNodeHost(st *State, linksFollow bool) {
 	if st.TLS == nil {
 		warn("还没装用节点域名的协议")
 		return
 	}
 	c := cfLogin()
+	oldBase := subBase(st)
 	old := *st.TLS
 	info("现在的节点域名：%s，证书：%s", old.Host, certLabel(st))
 	fresh := pickTLSHost(st, c)
@@ -267,7 +268,8 @@ func changeNodeHost(st *State) {
 	}
 	applyAll(st)
 	dnsDrop(st, c, old.Host, old.RecordID, old.Backup)
-	ok("节点域名已换成 %s，旧的解析删了；订阅会自动更新，单独导入的链接要重新导入", fresh.Host)
+	ok("节点域名已换成 %s，旧的解析删了", fresh.Host)
+	noticeNodeChange(oldBase, subBase(st), linksFollow)
 }
 
 func tlsHostRelease(st *State) {
@@ -374,11 +376,13 @@ func removeReality(st *State) {
 		warn("Reality 没装")
 		return
 	}
+	oldBase := subBase(st)
 	st.Reality = nil
 	applyAll(st)
 	tlsHostRelease(st)
 	zoneRelease(st)
 	ok("Reality 已卸载")
+	noticeSubChange(oldBase, subBase(st), false)
 }
 
 func removeAnyTLS(st *State) {
@@ -407,6 +411,7 @@ func removeWS(st *State) {
 	} else {
 		warn("没有 CF 凭据，%s 的解析和规则请自己去 CF 后台删", w.Host)
 	}
+	oldBase := subBase(st)
 	st.WS = nil
 	applyAll(st)
 	if st.Argo == nil { // Argo 也用这份优选缓存
@@ -414,6 +419,7 @@ func removeWS(st *State) {
 	}
 	zoneRelease(st)
 	ok("CF WS 已卸载")
+	noticeSubChange(oldBase, subBase(st), false)
 }
 
 // UDP 端口里找一段没人用的；avoid 是本脚本别的 UDP 协议（TUIC）的端口，还没起来时 /proc 里查不到

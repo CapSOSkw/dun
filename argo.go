@@ -677,7 +677,7 @@ func argoSyncIngress(st *State, c *CF) error {
 }
 
 // 从外面完整走一遍：解析（直接问 1.1.1.1，免得本机缓存了「不存在」）→ CF → 隧道 → dun 的伪装站
-func argoProbe(st *State) {
+var argoProbe = func(st *State) {
 	host := st.Argo.Host
 	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "udp", "1.1.1.1:53")
@@ -910,6 +910,7 @@ func removeArgo(st *State) {
 	}
 	// 先按卸掉 Argo 的状态应用：预检不过什么都不动；停 Xray 和隧道（隧道上还挂着连接就删不掉）
 	// 在 applyAll 可回滚的阶段里做，失败会换回原来的配置、把服务起回来。成功后再清 CF 上的东西
+	oldBase := subBase(st)
 	st.Argo = nil
 	applyAll(st)
 	if c != nil && st.Zone != nil {
@@ -921,6 +922,7 @@ func removeArgo(st *State) {
 	}
 	zoneRelease(st)
 	ok("Argo 隧道已卸载")
+	noticeSubChange(oldBase, subBase(st), false)
 }
 
 // 卸载 Argo 用的 CF 账号，登不上返回 nil；测试里换掉，不读真凭据、不发请求
@@ -989,8 +991,7 @@ func argoStatus(st *State) {
 // 菜单「Argo 隧道」：没装就装，装了就管理
 func argoMenu(st *State) {
 	if st.Argo == nil {
-		installArgo(st)
-		showLinks(st)
+		installAndShow(st, "argo")
 		return
 	}
 	argoStatus(st)

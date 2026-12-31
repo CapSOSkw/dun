@@ -234,6 +234,34 @@ func main() {
 	dispatch(args)
 }
 
+// 一起安装时只比较操作前后的地址，忽略中间临时启用的 Reality 订阅。
+func installAndShow(st *State, protocol string) {
+	oldBase := subBase(st)
+	switch protocol {
+	case "reality":
+		installReality(st)
+	case "anytls":
+		installAnyTLS(st)
+	case "ws":
+		installWS(st)
+	case "hy2":
+		installHy2(st)
+	case "tuic":
+		installTUIC(st)
+	case "argo":
+		installArgo(st)
+	case "all":
+		installReality(st)
+		installAnyTLS(st)
+		installWS(st)
+	default:
+		usage()
+		os.Exit(1)
+	}
+	noticeSubChange(oldBase, subBase(st), true)
+	showLinks(st)
+}
+
 func dispatch(args []string) {
 	if args[0] == "log" { // 排错时不能先读状态、装内核或同步配置
 		if err := svcLog(100, false); err != nil {
@@ -252,28 +280,7 @@ func dispatch(args []string) {
 			die("%v", err)
 		}
 	case "install":
-		switch args[1] {
-		case "reality":
-			installReality(st)
-		case "anytls":
-			installAnyTLS(st)
-		case "ws":
-			installWS(st)
-		case "hy2":
-			installHy2(st)
-		case "tuic":
-			installTUIC(st)
-		case "argo":
-			installArgo(st)
-		case "all":
-			installReality(st)
-			installAnyTLS(st)
-			installWS(st)
-		default:
-			usage()
-			os.Exit(1)
-		}
-		showLinks(st)
+		installAndShow(st, args[1])
 	case "remove":
 		switch args[1] {
 		case "reality":
@@ -326,7 +333,7 @@ func dispatch(args []string) {
 	case "syncip":
 		syncIP(st)
 	case "rehost":
-		changeNodeHost(st)
+		changeNodeHost(st, false)
 	case "uninstall":
 		uninstallAll(st)
 	default:
