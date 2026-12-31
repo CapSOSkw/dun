@@ -1,0 +1,251 @@
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestDisplayCells(t *testing.T) {
+	for s, n := range map[string]int{"─ 1.": 4, "主菜单": 6, "Ａ（中）": 8, "e\u0301": 1, "\033[H\033[2J\033[32m运行中\033[0m": 6, "ひらがな 한글": 13} {
+		if got := displayWidth(s); got != n {
+			t.Errorf("%q: %d, want %d", s, got, n)
+		}
+	}
+	for _, s := range []string{"123Ａbc中文─", "\033[33m未运行\033[0m abc"} {
+		wrapped := wrapCells(s, 4)
+		if strings.ReplaceAll(wrapped, "\n", "") != s {
+			t.Fatal(wrapped)
+		}
+		for _, line := range strings.Split(wrapped, "\n") {
+			if displayWidth(line) > 4 {
+				t.Fatal(line)
+			}
+		}
+	}
+	for val, want := range map[string]int{"": 80, "-1": 80, "0": 80, "abc": 80, "48": 48} {
+		t.Setenv("COLUMNS", val)
+		menuOutput("", func() {
+			if w := termWidth(os.Stdout); w != want {
+				t.Errorf("COLUMNS %q: %d", val, w)
+			}
+		})
+	}
+}
+
+func TestTerminalStyles(t *testing.T) {
+	fakeApply(t)
+	oldTTY, oldWidth := isTTY, termWidth
+	t.Cleanup(func() { isTTY, termWidth = oldTTY, oldWidth })
+	isTTY = func(*os.File) bool { return true }
+	termWidth = func(*os.File) int { return 80 }
+	st := menuStates()[1]
+	t.Setenv("TERM", "xterm")
+	t.Setenv("NO_COLOR", "")
+	render := func() string {
+		return menuOutput("?\nq\n", func() {
+			menu(&st)
+			ok("ok")
+			warn("warn")
+			showQR("demo")
+		})
+	}
+	color := render()
+	for _, s := range []string{"\x1b[H\x1b[2J", "\x1b[32m运行中", "\x1b[36m[提示]", "\x1b[32m[成功]", "\x1b[33m[注意]"} {
+		if strings.Count(color, s) == 0 {
+			t.Fatal(color)
+		}
+	}
+	if strings.Count(color, "安装协议") != 1 {
+		t.Fatal(color)
+	}
+	plain := ansiCSI.ReplaceAllString(color, "")
+	t.Setenv("NO_COLOR", "1")
+	if out := render(); out != plain {
+		t.Fatalf("NO_COLOR:\n%s", out)
+	}
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "dumb")
+	if out := render(); out != plain {
+		t.Fatalf("dumb:\n%s", out)
+	}
+}
+
+func TestServiceMenuFeedback(t *testing.T) {
+	r := fakeCLI(t)
+	syncedState(t)
+	t.Setenv("COLUMNS", "48")
+	out := menuOutput("\n\n", serviceMenu)
+	if !slices.Equal(r.cmds, serviceCommands("systemd", "restart")) {
+		t.Fatal(r.cmds)
+	}
+	for _, s := range []string{"dun " + version + " 服务管理", "服务操作", "1. 重启 [默认]", "2. 停止", "3. 启动", "查看日志", "4. 最近 80 行", "5. 实时日志（Ctrl+C 退出）", "0 返回主菜单   直接回车将重启服务", "[成功] dun-sb restart", "[成功] dun restart"} {
+		if !strings.Contains(out, s) {
+			t.Fatalf("缺少 %s\n%s", s, out)
+		}
+	}
+	r.fail = func(cmd string, _ int) error {
+		if strings.Contains(cmd, svcBox) {
+			return os.ErrPermission
+		}
+		return nil
+	}
+	out = menuOutput("1\n\n", serviceMenu)
+	if !strings.Contains(out, "[注意] dun-sb restart 失败") || !strings.Contains(out, "[成功] dun restart") || strings.Contains(out, "\x1b") {
+		t.Fatal(out)
+	}
+	for input, n := range map[string]string{"4\n\n": "80", "5\n\n": "30"} {
+		called := false
+		runTTY = func(name string, args ...string) error {
+			called = true
+			if name != "journalctl" || !strings.Contains(strings.Join(args, " "), "-n "+n+" ") || slices.Contains(args, "-f") != (n == "30") {
+				t.Fatal(name, args)
+			}
+			return nil
+		}
+		menuOutput(input, serviceMenu)
+		if !called {
+			t.Fatal(input)
+		}
+	}
+}
+
+func TestPlainSubmenus(t *testing.T) {
+	fakeApply(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("COLUMNS", "48")
+	st := menuStates()[2]
+	for title, f := range map[string]func(){
+		"伪装站":     func() { disguiseMenu(&st) },
+		"优选地址和订阅": func() { cfipMenu(&st) },
+		"Argo 隧道": func() { argoMenu(&st) },
+		"选择协议": func() {
+			if pickProto(&st) != "" {
+				t.Fatal("未取消")
+			}
+		},
+		"安装 HY2 / TUIC v5（UDP）": func() { installUDP(&st) },
+	} {
+		out := menuOutput("0\n", f)
+		if strings.Contains(out, "\x1b") || !strings.HasPrefix(out, "dun "+version+" "+title) || !strings.Contains(out, "0 返回") || !strings.Contains(out, "请选择 > ") {
+			t.Fatal(out)
+		}
+	}
+	st.Argo.External = true
+	st.Argo.TName = "shared-example"
+	st.TUIC = nil
+	out := menuOutput("q\n", func() { menu(&st) })
+	if !strings.Contains(out, "隧道 复用 shared-example") || strings.Contains(out, "cloudflared") || !strings.Contains(out, "未安装  TUIC v5") {
+		t.Fatal(out)
+	}
+}
+
+func TestMenuPrivateProxy(t *testing.T) {
+	fakeApply(t)
+	st := menuStates()[1]
+	for _, raw := range []string{"https://user:SECRET-pass@example.com", subBase(&st) + "/clash"} {
+		st.Disguise = Disguise{Mode: "proxy", URL: raw}
+		out := menuOutput("q\n", func() { menu(&st) })
+		if strings.Contains(out, "SECRET") || !strings.Contains(out, "反代 [已隐藏]") {
+			t.Fatal(out)
+		}
+	}
+}
+
+func TestMenuPortNotice(t *testing.T) {
+	fakeApply(t)
+	fakeProc(t, "")
+	st := &State{Reality: &Reality{Port: 443, PubPort: 443, Fallback: 21003}, TLS: &TLSHost{Host: "n.example.com"}, Token: "synthetic"}
+	out := menuOutput("11\n1\n8443\n\nq\n", func() { menu(st) })
+	for _, s := range []string{"[注意] 订阅地址已变更", "替换订阅地址", "https://n.example.com:8443/synthetic/sub", "https://n.example.com:8443/synthetic/clash", "Reality 8443"} {
+		if strings.Count(out, s) != 1 {
+			t.Fatalf("%s\n%s", s, out)
+		}
+	}
+	if strings.Contains(out, "\x1b") || strings.Count(out, "主菜单") != 2 {
+		t.Fatal(out)
+	}
+}
+
+// 分别捕获数据和交互提示，不能把提示混入客户端读取的 stdout。
+func pipedCLI(cmd, input string) (code int, stdout, stderr string) {
+	oldIn, oldOut, oldArgs, oldExit := in, os.Stdout, os.Args, dieExit
+	defer func() { in, os.Stdout, os.Args, dieExit = oldIn, oldOut, oldArgs, oldExit }()
+	in = bufio.NewReader(strings.NewReader(input))
+	dieExit = func(n int) { code = n; panic("exit") }
+	stdout = captureStderr(func() {
+		os.Stdout = os.Stderr
+		stderr = captureStderr(func() {
+			defer func() {
+				if v := recover(); v != nil && v != "exit" {
+					panic(v)
+				}
+			}()
+			if cmd == "version" || cmd == "help" {
+				os.Args = []string{"dun", cmd}
+				main()
+				return
+			}
+			dispatch([]string{cmd, ""})
+		})
+	})
+	return
+}
+
+func TestPipedCLI(t *testing.T) {
+	fakeCLI(t)
+	st := syncedState(t)
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm")
+	old := ghLatest
+	t.Cleanup(func() { ghLatest = old })
+	ghLatest = func(string) string { return "" }
+	runTTY = func(name string, args ...string) error {
+		if name != "journalctl" || !strings.Contains(strings.Join(args, " "), "-n 100 ") {
+			t.Fatal(name, args)
+		}
+		fmt.Println("demo journal")
+		return nil
+	}
+	for _, cmd := range []string{"version", "help", "links", "mihomo", "start", "stop", "restart", "log", "apply", "upgrade"} {
+		code, out, errout := pipedCLI(cmd, "n\n")
+		wantCode, want := 0, ""
+		switch cmd {
+		case "version":
+			want = "dun " + version + "\n"
+		case "help":
+			if !strings.HasPrefix(out, "dun "+version+"：Reality") || !strings.Contains(out, "dun restart|stop|start|log") || !strings.HasSuffix(out, "全部卸载\n") {
+				t.Fatal(out)
+			}
+			want = menuOutput("", usage)
+		case "links":
+			b, err := os.ReadFile(linksPath)
+			if err != nil || !strings.Contains(out, "vless://") {
+				t.Fatal(err, out)
+			}
+			want = string(b)
+		case "mihomo":
+			want = subClash(st)
+		case "log":
+			want = "demo journal\n"
+		case "upgrade":
+			wantCode = 1
+			if !strings.Contains(errout, "[错误] 拿不到 dun 的最新版本") {
+				t.Fatal(errout)
+			}
+		case "start", "stop", "restart":
+			if !strings.Contains(errout, "[成功] dun "+cmd) {
+				t.Fatal(errout)
+			}
+		}
+		if code != wantCode || out != want || strings.Contains(out+errout, "\x1b") {
+			t.Fatalf("%s exit=%d stdout=%q stderr=%q", cmd, code, out, errout)
+		}
+	}
+	if code, out, errout := pipedCLI("links", "y\n"); code != 0 || strings.Contains(out+errout, "\x1b") || !strings.Contains(out, "█") {
+		t.Fatal(code, out, errout)
+	}
+}

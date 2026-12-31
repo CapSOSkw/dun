@@ -615,6 +615,7 @@ var udpInstallers = map[string]func(*State){"hy2": installHy2, "tuic": installTU
 
 // 已经装了的那个由 installHy2 / installTUIC 自己提示跳过，凭据和端口不动
 func installUDP(st *State) {
+	menuTitle(os.Stderr, "安装 HY2 / TUIC v5（UDP）")
 	i := choose(udpChoices, 1)
 	if i < 0 {
 		return

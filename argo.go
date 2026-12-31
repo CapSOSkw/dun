@@ -969,27 +969,25 @@ var argoCFCleanup = func(st *State, c *CF, a Argo) {
 func argoStatus(st *State) {
 	a := st.Argo
 	if a.External {
-		fmt.Fprintf(os.Stderr, "  Argo 域名 %s   复用隧道 %s（cloudflared 由这台机器上别的程序在跑，不归 dun 管）\n", a.Host, a.tunnelLabel())
+		menuLine("  Argo 域名 %s   复用隧道 %s（cloudflared 由这台机器上别的程序在跑，不归 dun 管）", a.Host, a.tunnelLabel())
 	} else {
-		run := "\033[33m未运行\033[0m"
-		if svcActive(svcArgo) {
-			run = "\033[32m运行中\033[0m"
-		}
+		run := serviceStatus(os.Stderr, svcActive(svcArgo))
 		proto := "auto（QUIC 优先）"
 		if a.HTTP2 {
 			proto = "http2"
 		}
-		fmt.Fprintf(os.Stderr, "  Argo 域名 %s   隧道服务 %s   隧道协议 %s\n", a.Host, run, proto)
+		menuLine("  Argo 域名 %s   隧道服务 %s   隧道协议 %s", a.Host, run, proto)
 	}
 	if c := cfLoad(); c != nil && st.Zone != nil && st.Zone.Account != "" {
 		if t, err := c.TunnelGet(st.Zone.Account, a.Tunnel); err == nil {
-			fmt.Fprintf(os.Stderr, "  CF 上的隧道状态 %s，%d 条连接 %s\n", t.Status, len(t.Conns), tunnelColos(t))
+			menuLine("  CF 上的隧道状态 %s，%d 条连接 %s", t.Status, len(t.Conns), tunnelColos(t))
 		}
 	}
 }
 
 // 菜单「Argo 隧道」：没装就装，装了就管理
 func argoMenu(st *State) {
+	menuTitle(os.Stderr, "Argo 隧道")
 	if st.Argo == nil {
 		installAndShow(st, "argo")
 		return
