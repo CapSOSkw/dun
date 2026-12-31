@@ -74,16 +74,35 @@ func menuStates() []State {
 	return []State{{}, three, all}
 }
 
+// 独立核对样例中的 ASCII、中日韩文字和宽度有歧义的符号，不依赖渲染器的列宽计算。
+func checkTerminalWidths(t *testing.T, out string, width int) {
+	t.Helper()
+	for _, line := range strings.Split(out, "\n") {
+		for _, ambiguous := range []int{1, 2} {
+			cells := 0
+			for _, r := range line {
+				switch {
+				case r < 128:
+					cells++
+				case strings.ContainsRune("─–—·→", r):
+					cells += ambiguous
+				default:
+					cells += 2
+				}
+			}
+			if cells > width {
+				t.Fatalf("歧义字符占 %d 列时 %d > %d: %q", ambiguous, cells, width, line)
+			}
+		}
+	}
+}
+
 func checkHome(t *testing.T, out string, w int, st State) {
 	t.Helper()
 	if strings.Contains(out, "\x1b") || strings.Contains(out, "SECRET") || strings.Contains(out, "/sub") || strings.Contains(out, "/clash") {
 		t.Fatalf("转义码或敏感字段出现在主菜单\n%s", out)
 	}
-	for _, line := range strings.Split(out, "\n") {
-		if n := displayWidth(line); n > w {
-			t.Fatalf("%d > %d: %q", n, w, line)
-		}
-	}
+	checkTerminalWidths(t, out, w)
 	joined := strings.ReplaceAll(out, "\n", "")
 	want := []string{"dun " + version + " 主菜单", "服务", "节点", "输入编号 1–21   0 / q 退出", "请选择 > "}
 	switch {
@@ -161,7 +180,7 @@ func TestMenuScreen(t *testing.T) {
 				cfCur = &CF{Email: "SECRET@example.com", Key: "SECRET-api"}
 				versions, status := 1, 2
 				if i == 0 {
-					status = 0
+					r.fail = func(string, int) error { return os.ErrNotExist }
 				}
 				if i == 2 {
 					versions, status = 3, 4
@@ -183,6 +202,8 @@ func TestMenuScreen(t *testing.T) {
 				checkHome(t, first, width, st)
 				if out := render("14\n0\nq\n", 2); !strings.HasPrefix(out, first+"dun "+version+" 服务管理") || !strings.HasSuffix(out, first) || strings.Contains(out, "[注意]") {
 					t.Fatalf("返回主菜单\n%s", out)
+				} else {
+					checkTerminalWidths(t, out, width)
 				}
 				out := render("99\nx\n?\nq\n", 1)
 				if !strings.HasPrefix(out, first) || strings.Count(out, "请选择 > ") != 4 || strings.Count(out, "[注意]") != 2 || strings.Count(out, "[提示]") != 1 || strings.Contains(out[len(first):], "1. ") || strings.Contains(out, "\x1b") {

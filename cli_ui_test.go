@@ -10,7 +10,7 @@ import (
 )
 
 func TestDisplayCells(t *testing.T) {
-	for s, n := range map[string]int{"─ 1.": 4, "主菜单": 6, "Ａ（中）": 8, "e\u0301": 1, "\033[H\033[2J\033[32m运行中\033[0m": 6, "ひらがな 한글": 13} {
+	for s, n := range map[string]int{"- 1.": 4, "─–—·": 8, "主菜单": 6, "Ａ（中）": 8, "e\u0301": 1, "\033[H\033[2J\033[32m运行中\033[0m": 6, "ひらがな 한글": 13} {
 		if got := displayWidth(s); got != n {
 			t.Errorf("%q: %d, want %d", s, got, n)
 		}
@@ -50,11 +50,12 @@ func TestTerminalStyles(t *testing.T) {
 			menu(&st)
 			ok("ok")
 			warn("warn")
+			errorLine("failure")
 			showQR("demo")
 		})
 	}
 	color := render()
-	for _, s := range []string{"\x1b[H\x1b[2J", "\x1b[32m运行中", "\x1b[36m[提示]", "\x1b[32m[成功]", "\x1b[33m[注意]"} {
+	for _, s := range []string{"\x1b[H\x1b[2J", "\x1b[32m运行中", "\x1b[36m[提示]", "\x1b[32m[成功]", "\x1b[33m[注意]", "\x1b[31m[错误]"} {
 		if strings.Count(color, s) == 0 {
 			t.Fatal(color)
 		}
@@ -78,7 +79,7 @@ func TestServiceMenuFeedback(t *testing.T) {
 	r := fakeCLI(t)
 	syncedState(t)
 	t.Setenv("COLUMNS", "48")
-	out := menuOutput("\n\n", serviceMenu)
+	out := menuOutput("\n0\n", serviceMenu)
 	if !slices.Equal(r.cmds, serviceCommands("systemd", "restart")) {
 		t.Fatal(r.cmds)
 	}
@@ -93,11 +94,11 @@ func TestServiceMenuFeedback(t *testing.T) {
 		}
 		return nil
 	}
-	out = menuOutput("1\n\n", serviceMenu)
-	if !strings.Contains(out, "[注意] dun-sb restart 失败") || !strings.Contains(out, "[成功] dun restart") || strings.Contains(out, "\x1b") {
+	out = menuOutput("1\n0\n", serviceMenu)
+	if !strings.Contains(out, "[错误] dun-sb restart 失败") || !strings.Contains(out, "[成功] dun restart") || strings.Contains(out, "\x1b") {
 		t.Fatal(out)
 	}
-	for input, n := range map[string]string{"4\n\n": "80", "5\n\n": "30"} {
+	for input, n := range map[string]string{"4\n": "80", "5\n": "30"} {
 		called := false
 		runTTY = func(name string, args ...string) error {
 			called = true
@@ -109,6 +110,62 @@ func TestServiceMenuFeedback(t *testing.T) {
 		menuOutput(input, serviceMenu)
 		if !called {
 			t.Fatal(input)
+		}
+	}
+}
+
+func TestFreshServiceMenu(t *testing.T) {
+	r := fakeCLI(t)
+	out := menuOutput("14\n1\n\n4\n0\nq\n", func() { menu(&State{}) })
+	status := []string{"systemctl is-active --quiet dun-sb", "systemctl is-active --quiet dun"}
+	if !slices.Equal(r.cmds, slices.Concat(status, status)) {
+		t.Fatal(r.cmds)
+	}
+	for _, s := range []string{"sing-box 运行中", "dun 运行中", "域名 未配置", "dun " + version + " 主菜单"} {
+		if strings.Count(out, s) != 2 {
+			t.Fatalf("缺少 %q\n%s", s, out)
+		}
+	}
+	if !strings.Contains(out, "[提示] 尚未安装协议，没有可操作的服务。") || strings.Count(out, "[注意] 请输入 0 返回主菜单。") != 3 ||
+		strings.Contains(out, "服务操作") || strings.Contains(out, "查看日志") || strings.Contains(out, "按回车继续") {
+		t.Fatal(out)
+	}
+}
+
+func TestServiceMenuLoop(t *testing.T) {
+	r := fakeCLI(t)
+	st := syncedState(t)
+	logs := 0
+	runTTY = func(name string, args ...string) error {
+		logs++
+		if name != "journalctl" || slices.Contains(args, "-f") != (logs == 2) {
+			t.Fatal(name, args)
+		}
+		return nil
+	}
+	r.fail = func(cmd string, _ int) error {
+		if strings.HasPrefix(cmd, "systemctl stop ") {
+			return os.ErrPermission
+		}
+		return nil
+	}
+	out := menuOutput("14\nx\n\n2\n4\n5\n3\n0\nq\n", func() { menu(st) })
+	if logs != 2 || strings.Count(out, "dun "+version+" 主菜单") != 2 || strings.Contains(out, "按回车继续") ||
+		strings.Count(out, "[错误]") != 2 || strings.Count(out, "[成功]") != 4 || strings.Count(out, "[注意]") != 1 {
+		t.Fatal(out)
+	}
+	for _, unit := range []string{svcBox, svcWeb} {
+		if !strings.Contains(out, "[错误] "+unit+" stop 失败") || !strings.Contains(out, "[成功] "+unit+" start") {
+			t.Fatal(out)
+		}
+	}
+	for _, input := range []string{"", "1\n", "4\n"} {
+		r.cmds = nil
+		logs = 0
+		menuOutput(input, serviceMenu)
+		if (input == "1\n" && !slices.Equal(r.cmds, serviceCommands("systemd", "restart"))) ||
+			(input != "1\n" && len(r.cmds) != 0) || (input == "4\n") != (logs == 1) {
+			t.Fatal(input, r.cmds, logs)
 		}
 	}
 }

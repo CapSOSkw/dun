@@ -54,19 +54,15 @@ func serviceStatus(out *os.File, running bool) string {
 
 var ansiCSI = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
 
-// 中日韩文字、全角标点占两格，组合标记不占格，制表线按一格算。
+// 终端不报告歧义字符的宽度。除 ASCII 和明确的半角字符外，排版按两格预留。
 func cellWidth(r rune) int {
 	switch {
 	case unicode.IsControl(r), unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf):
 		return 0
-	case r >= 0x1100 && r <= 0x115f, r == 0x2329, r == 0x232a,
-		r >= 0x2e80 && r <= 0xa4cf && r != 0x303f, r >= 0xac00 && r <= 0xd7a3,
-		r >= 0xf900 && r <= 0xfaff, r >= 0xfe10 && r <= 0xfe19, r >= 0xfe30 && r <= 0xfe6f,
-		r >= 0xff01 && r <= 0xff60, r >= 0xffe0 && r <= 0xffe6,
-		r >= 0x1f300 && r <= 0x1faff, r >= 0x20000 && r <= 0x3fffd:
-		return 2
+	case r < 128, r == 0x20a9, r >= 0xff61 && r <= 0xffdc, r >= 0xffe8 && r <= 0xffee:
+		return 1
 	}
-	return 1
+	return 2
 }
 
 func displayWidth(s string) int {
@@ -125,7 +121,7 @@ func wrapCells(s string, width int) string {
 func heading(out *os.File, text string, width int) string {
 	title := styled(out, "1", wrapCells(text, width))
 	if n := width - displayWidth(text) - 1; n > 0 {
-		return title + " " + strings.Repeat("─", n)
+		return title + " " + strings.Repeat("-", n)
 	}
 	return title
 }
@@ -140,7 +136,7 @@ func menuLine(format string, args ...any) {
 
 func footer(out *os.File, text string) {
 	w := termWidth(out)
-	fmt.Fprintln(out, strings.Repeat("─", w))
+	fmt.Fprintln(out, strings.Repeat("-", w))
 	fmt.Fprintln(out, wrapCells(text, w))
 }
 
@@ -190,14 +186,17 @@ func info(f string, a ...any) {
 func warn(f string, a ...any) {
 	fmt.Fprintf(os.Stderr, styled(os.Stderr, "33", "[注意]")+" "+f+"\n", a...)
 }
-func die(f string, a ...any) {
+func errorLine(f string, a ...any) {
 	fmt.Fprintf(os.Stderr, styled(os.Stderr, "31", "[错误]")+" "+f+"\n", a...)
+}
+func die(f string, a ...any) {
+	errorLine(f, a...)
 	dieExit(1)
 }
 
 var dieExit = os.Exit // 测试里换成 panic，好测 die 之后的分支
 
-func hr() { fmt.Fprintln(os.Stderr, strings.Repeat("─", 44)) }
+func hr() { fmt.Fprintln(os.Stderr, strings.Repeat("-", min(44, termWidth(os.Stderr)))) }
 
 func ask(prompt, def string) string {
 	if def != "" {

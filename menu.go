@@ -265,9 +265,14 @@ func removeOne(st *State) {
 }
 
 func manageServices(action string) error {
+	return errors.Join(runServiceAction(action)...)
+}
+
+// 命令行汇总错误后退出，交互菜单逐项显示并继续接受输入。
+func runServiceAction(action string) []error {
 	services := activeSvcs()
 	if len(services) == 0 {
-		return errors.New("没有可操作的服务")
+		return []error{errors.New("没有可操作的服务")}
 	}
 	var errs []error
 	for _, s := range services {
@@ -277,7 +282,19 @@ func manageServices(action string) error {
 			ok("%s %s 执行成功", s, action)
 		}
 	}
-	return errors.Join(errs...)
+	return errs
+}
+
+func emptyServiceMenu() {
+	menuTitle(os.Stderr, "服务管理")
+	info("尚未安装协议，没有可操作的服务。")
+	footer(os.Stderr, "0 返回主菜单")
+	for {
+		if menuPrompt("1") == "0" || eofIn == in {
+			return
+		}
+		warn("请输入 0 返回主菜单。")
+	}
 }
 
 func serviceMenu() {
@@ -289,22 +306,29 @@ func serviceMenu() {
 	fmt.Fprintln(out, heading(out, "查看日志", w))
 	fieldLine(out, w, " ", "4. 最近 80 行", "5. 实时日志（Ctrl+C 退出）")
 	footer(out, "0 返回主菜单   直接回车将重启服务")
-	i := readChoice(5, 1)
-	switch i {
-	case -1:
-		return
-	case 0, 1, 2:
-		if err := manageServices([]string{"restart", "stop", "start"}[i]); err != nil {
-			warn("%v", err)
-		} else if i == 1 {
-			info("开机还会自动启动；要彻底停用就卸载")
+	for {
+		choice := menuPrompt("1")
+		if eofIn == in || choice == "0" {
+			return
 		}
-	case 3:
-		showLog(80, false)
-	case 4:
-		showLog(30, true)
+		switch choice {
+		case "1", "2", "3":
+			action := map[string]string{"1": "restart", "2": "stop", "3": "start"}[choice]
+			errs := runServiceAction(action)
+			for _, err := range errs {
+				errorLine("%v", err)
+			}
+			if len(errs) == 0 && action == "stop" {
+				info("开机还会自动启动；要彻底停用就卸载")
+			}
+		case "4":
+			showLog(80, false)
+		case "5":
+			showLog(30, true)
+		default:
+			warn("请输入 1–5，或输入 0 返回。")
+		}
 	}
-	pause()
 }
 
 func disguiseMenu(st *State) {
@@ -647,7 +671,7 @@ func statusLine(st *State) {
 	}
 	installed := st.installed()
 	service := func(name, ver, unit string) string {
-		return strings.TrimSpace(name+" "+ver) + " " + serviceStatus(out, installed && svcActive(unit))
+		return strings.TrimSpace(name+" "+ver) + " " + serviceStatus(out, svcActive(unit))
 	}
 	row("服务", service("sing-box", sbVersion(), svcBox), service("dun", "", svcWeb))
 	if a := st.Argo; a != nil {
@@ -814,7 +838,14 @@ func menu(st *State) {
 		case "13":
 			removeOne(st)
 		case "14":
-			serviceMenu()
+			if st.installed() {
+				serviceMenu()
+			} else {
+				emptyServiceMenu()
+			}
+			if eofIn == in {
+				return
+			}
 			menuHome(st)
 			continue
 		case "15":
